@@ -1,0 +1,3 @@
+{
+  "src": ["pages/Index", "pages/WeiboFeed", "pages/ImagePreview", "pages/WeiboLogin", "pages/WeiboSettings", "pages/AboutSoftware"]
+}

@@ -1,0 +1,53 @@
+# ===== DevEco Studio / HarmonyOS 工程 =====
+/.idea/
+*.iml
+/.hvigor/
+/.hvigor-blue-build/
+/.appanalyzer/
+/.cxx/
+/.clangd
+/.clang-format
+/.clang-tidy
+/local.properties
+/oh-package-lock.json5.bak
+
+# ===== 依赖与构建产物（可由 ohpm install + 构建重新生成）=====
+**/oh_modules/
+**/node_modules/
+**/build/
+**/.test/
+*.hap
+*.hsp
+*.har.disabled
+*.abc
+*.protoBin
+*.msgpack
+# 例外：发布用的签名 HAP 供直接安装（不含私钥/证书/profile，见下）
+!/releases/*.hap
+
+# ===== 本机开发 / 抓包取证临时产物（不随工程分发）=====
+/-p/
+/backup/
+/_probe_tangs/
+/outputs/
+/tools/
+/ui_*.xml
+/_h.txt
+/.tieba-reference-zip/
+
+# 本机签名材料（含密钥库口令与绝对路径，绝不入库）。
+# 公开仓库只分发 releases/ 下已签名的成品 HAP（可直接安装），不含任何私钥/证书/profile；
+# 他人 clone 自行构建时得到 unsigned 包，需用自己的签名材料签名，属预期行为。
+signing.local.json
+
+# 签名材料本体：密钥库 / 描述文件 / 证书链 —— 出现在任何位置都不入库
+*.p12
+*.p7b
+*.cer
+
+# ===== 系统 / 编辑器杂项 =====
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*~
