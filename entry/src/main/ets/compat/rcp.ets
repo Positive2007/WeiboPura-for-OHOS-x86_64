@@ -124,10 +124,19 @@ export namespace rcp {
     private timeoutMs(): number {
       const transfer: TransferConfig | undefined = this.config.requestConfiguration?.transfer;
       if (transfer === undefined || transfer.timeout === undefined) {
-        return 30000;
+        return 20000;
       }
       const t: TimeoutConfig = transfer.timeout;
-      return (t.connectMs ?? 0) + (t.transferMs ?? 30000);
+      const readMs: number = t.transferMs ?? 12000;
+      // readTimeout should be the transfer budget alone, not connect+transfer.
+      // Adding them made a stalled request spin for ~45s in the UI.
+      return Math.max(readMs, 12000);
+    }
+
+    private connectTimeoutMs(): number {
+      const transfer: TransferConfig | undefined = this.config.requestConfiguration?.transfer;
+      const t: TimeoutConfig | undefined = transfer?.timeout;
+      return Math.min(t?.connectMs ?? 8000, 8000);
     }
 
     async fetch(req: Request): Promise<Response> {
@@ -170,7 +179,7 @@ export namespace rcp {
           method: req.method === 'POST' ? http.RequestMethod.POST : http.RequestMethod.GET,
           header: header,
           expectDataType: http.HttpDataType.ARRAY_BUFFER,
-          connectTimeout: 15000,
+          connectTimeout: this.connectTimeoutMs(),
           readTimeout: this.timeoutMs(),
           usingCache: false,
           priority: 1

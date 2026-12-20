@@ -287,6 +287,13 @@ export class WeiboService {
       } catch (mobileError) {
         // Fall through to the original, more specific desktop error.
       }
+      // Both routes failed. If the cookie lacks the desktop-domain ticket,
+      // say so explicitly instead of a generic "接口不可用".
+      if (!/(?:^|;\s*)XSRF-TOKEN=/.test(cookie)
+        && !/(?:^|;\s*)ALC=/.test(cookie) && !/(?:^|;\s*)ALF=/.test(cookie)) {
+        this.tryRenewOnAuthFailure();
+        throw new Error('关注动态需要完整登录态：当前 Cookie 缺少 weibo.com 域凭证，请在“我的”里重新登录或粘贴完整 Cookie');
+      }
       throw new Error(primaryMessage);
     }
   }
@@ -431,6 +438,14 @@ export class WeiboService {
    */
   async fetchNotifications(type: number): Promise<WeiboNotification[]> {
     const cookie: string = this.requireAccountCookie();
+    // The desktop ajax message endpoints require a weibo.com-domain session.
+    // A cookie copied from m.weibo.cn has no XSRF-TOKEN, so the request is
+    // redirected to the visitor SSO page and the UI spins forever. Fail fast
+    // with an actionable message instead.
+    if (!/(?:^|;\s*)XSRF-TOKEN=/.test(cookie)) {
+      this.tryRenewOnAuthFailure();
+      throw new Error('当前 Cookie 缺少 weibo.com 域凭证（XSRF-TOKEN），请在“我的”里重新登录，或粘贴完整 Cookie（含 XSRF-TOKEN）');
+    }
     const endpoints: string[] = [
       'https://weibo.com/ajax/message/mentionsAt',
       'https://weibo.com/ajax/message/mentionsCmt',
@@ -438,14 +453,18 @@ export class WeiboService {
     ];
     const safeType: number = type >= 0 && type < endpoints.length ? type : 0;
     const raw: string = await WeiboHttpClient.getDesktop(endpoints[safeType], cookie);
+    // Detect the visitor-SSO HTML redirect before JSON.parse so every HTML
+    // response maps to a clear login error, not a parse failure.
+    const trimmed: string = raw.trim();
+    if (trimmed.startsWith('<') || trimmed.includes('visitor.passport.weibo.cn')
+      || trimmed.includes('passport.weibo.com')) {
+      this.tryRenewOnAuthFailure();
+      throw new Error('微博未接受当前登录态，请重新登录或更新 Cookie 后重试');
+    }
     let response: WeiboNotificationResponse;
     try {
       response = JSON.parse(raw) as WeiboNotificationResponse;
     } catch (error) {
-      if (raw.trim().startsWith('<')) {
-        this.tryRenewOnAuthFailure();
-        throw new Error('微博未接受当前登录态，请更新 Cookie 后重试');
-      }
       throw new Error('微博消息数据解析失败');
     }
     if (response.ok !== 1) {

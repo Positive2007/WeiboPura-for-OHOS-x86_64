@@ -25,7 +25,9 @@ export class WeiboHttpClient {
           transfer: {
             autoRedirect: true,
             maxAutoRedirects: 5,
-            timeout: { connectMs: 15000, transferMs: 30000 },
+            // Short timeouts so a stalled/redirected request fails fast instead of
+            // leaving the UI spinning on "加载中" for nearly a minute.
+            timeout: { connectMs: 8000, transferMs: 12000 },
           },
         },
       });

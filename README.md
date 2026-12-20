@@ -6,7 +6,7 @@
 
 - 系统要求：开鸿 OS / OpenHarmony **x86_64**，API 23 及以上
 - 设备形态：PC / 2in1（也兼容平板、手机）
-- 当前版本：**v0.4**（`1.0.3`）
+- 当前版本：**v0.5**（`1.0.3`）
 - 许可证：[GPL-3.0](LICENSE)
 
 > 本项目为个人技术验证，与微博及其关联方无任何关系。微博商标、内容、接口与服务规则均归其权利人所有。请遵守微博服务条款与当地法律使用。
@@ -43,7 +43,7 @@
 从 [Releases](https://github.com/Positive2007/WeiboPura-for-OHOS-x86_64/releases) 下载最新的签名 HAP（也可在源码树的 `releases/` 目录找到），传到 x86 开鸿设备后安装：
 
 ```bash
-hdc install -r WeiboPura-x86_64-v0.4-uifix-signed.hap
+hdc install -r WeiboPura-x86_64-v0.5-cookiefix-signed.hap
 ```
 
 也可以用 DevEco Studio 的「Run」安装到设备。若设备上装过不同签名的同包名应用，先卸载再装。
@@ -97,6 +97,8 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 ## 已知限制
 
 - 微博移动端接口不是稳定的公开 API，返回字段、风控策略与可用性都可能变化；加载失败时请稍后重试，本项目不会尝试绕过限制。
+- **消息 / 关注需要 `weibo.com` 域凭证**：这两个功能走微博桌面 ajax 接口（`weibo.com/ajax/*`），需要 Cookie 中含 `XSRF-TOKEN` 等 weibo.com 域信息。若只在 m.weibo.cn 登录或粘贴的 Cookie 缺这些字段，接口会拒绝访问。v0.5 起会明确提示缺哪项凭证，请到「我的」重新登录或粘贴完整 Cookie。这属于微博服务端策略，第三方客户端无法绕过。
+- **为什么手机官方 App 能用、这里可能不行**：官方 App 走 OAuth（`api.weibo.com/2/*` + 内置 App Key），本项目走 H5/桌面接口 + Cookie，两者是两套风控；开鸿 x86 的网络层实现与手机 HarmonyOS 也有差异。第三方客户端在非原生环境里本就脆弱，稳定的只有官方客户端。
 - 部分能力需要真实登录态：关注流真实数据、消息通知、文章卡片完整渲染、以及 ALC 续期全链路，都依赖你自己的微博 Cookie / 网络环境。
 - 自动续期依赖微博官方流程，若其策略调整可能失效；届时可重新登录。
 - 未登录状态下公开内容可尝试访问，但可能遇到验证码或访问限制。
