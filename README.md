@@ -40,11 +40,10 @@
 
 ## 安装
 
-直接安装仓库提供的签名 HAP：
+从 [Releases](https://github.com/Positive2007/WeiboPura-for-OHOS-x86_64/releases) 下载最新的签名 HAP（也可在源码树的 `releases/` 目录找到），传到 x86 开鸿设备后安装：
 
 ```bash
-# 找到 releases/ 下最新的 HAP，传到 x86 开鸿设备后安装
-hdc install -r releases/WeiboPura-x86_64-v0.4-uifix-signed.hap
+hdc install -r WeiboPura-x86_64-v0.4-uifix-signed.hap
 ```
 
 也可以用 DevEco Studio 的「Run」安装到设备。若设备上装过不同签名的同包名应用，先卸载再装。
