@@ -1,4 +1,5 @@
 import { common, ConfigurationConstant } from '@kit.AbilityKit';
+import { webview } from '@kit.ArkWeb';
 import { curves, LengthMetrics, SymbolGlyphModifier } from '@kit.ArkUI';
 // x86 移植：UIDesignKit 在开鸿 OpenHarmony 不可用，改用标准 Navigation / Tabs。
 import { CacheManager } from '../cache/CacheManager';
@@ -25,6 +26,7 @@ import {
 } from '../common/WeiboNavigationLayout';
 
 const PRIVACY_KEY: string = 'weibopura_privacy_agreed_v1';
+const LOGIN_PROMPT_KEY: string = 'weibopura_login_prompt_shown_v1';
 const HDS_TAB_BAR_HEIGHT: number = 56;
 const HOME_TAB_DOUBLE_TAP_WINDOW_MS: number = 360;
 
@@ -60,6 +62,12 @@ struct Index {
   @State mineOpacity: number = 1;
   @State mineAnimating: boolean = false;
   @State homeMode: WeiboTimelineMode = WeiboTimelineMode.Recommend;
+  /** Phone client's Messages tab: 0 = chronological following feed, 1 = message entries. */
+  @State messagesSection: number = 0;
+  @StorageLink('weiboChatOpen') chatOpenGlobal: boolean = false;
+  /** Search entry provenance: hot-topic jumps keep the query, normal tab taps reset it. */
+  @State searchFromHot: boolean = false;
+  @State searchOriginTab: number = WeiboTab.Discover;
   @State privacyReady: boolean = false;
   @State privacyAccepted: boolean = false;
   @State isDark: boolean = isDarkMode();
@@ -135,6 +143,41 @@ struct Index {
     WeiboAlcRenewManager.getInstance().maybeRenew();
     this.refreshWeiboAccount();
     this.weiboReady = true;
+    this.maybePromptLoginOnce();
+  }
+
+  /**
+   * First-run guidance: ask once (after privacy consent) when no account is
+   * configured, and jump straight to the login page on confirmation. The flag
+   * is persisted so later launches never repeat the prompt.
+   */
+  private maybePromptLoginOnce(): void {
+    if (this.cookieConfigured) {
+      return;
+    }
+    const cache: CacheManager = CacheManager.getInstance();
+    cache.get(LOGIN_PROMPT_KEY).then((value: string | undefined): void => {
+      if (value === '1') {
+        return;
+      }
+      AlertDialog.show({
+        title: '尚未登录微博',
+        message: '关注、消息和私信需要登录微博账号。现在前往登录？',
+        primaryButton: {
+          value: '前往登录',
+          action: (): void => {
+            cache.put(LOGIN_PROMPT_KEY, '1').catch((): void => {});
+            this.getUIContext().getRouter().pushUrl({ url: 'pages/WeiboLogin' }).catch((): void => {});
+          }
+        },
+        secondaryButton: {
+          value: '稍后再说',
+          action: (): void => {
+            cache.put(LOGIN_PROMPT_KEY, '1').catch((): void => {});
+          }
+        }
+      });
+    }).catch((): void => {});
   }
 
   private async acceptPrivacy(): Promise<void> {
@@ -230,6 +273,16 @@ struct Index {
   private switchTab(index: number): void {
     if (index === this.selectedTab) {
       return;
+    }
+    if (index === WeiboTab.Search) {
+      this.searchOriginTab = this.selectedTab;
+      if (!this.searchFromHot) {
+        // A normal tab tap starts a fresh search; only hot-topic jumps carry a query.
+        this.weiboSearchText = '';
+        AppStorage.setOrCreate<number>('weiboSearchRequestTick',
+          (AppStorage.get<number>('weiboSearchRequestTick') ?? 0) + 1);
+      }
+      this.searchFromHot = false;
     }
     this.selectedTab = index;
     if (index === WeiboTab.Mine) {
@@ -410,9 +463,9 @@ struct Index {
     return this.topAvoidAreaVp() + 56;
   }
 
-  /** x86 移植：搜索框已内嵌在 Tab 内容顶部，结果只需避开状态栏与一行搜索框。 */
+  /** x86 移植：搜索框已内嵌在 Tab 内容顶部，结果需避开状态栏与 72vp 的搜索栏。 */
   private searchContentTopInset(): number {
-    return this.topAvoidAreaVp() + 8;
+    return this.topAvoidAreaVp() + 80;
   }
 
   private submitWeiboSearch(value: string): void {
@@ -500,12 +553,12 @@ struct Index {
     .backgroundColor(Theme.bg(this.isDark))
   }
 
-  /** The source HomeTab's two-pill header, kept inside Home rather than the bottom navigation. */
+  /** Feed switch centred in the empty band below the native title slot. */
   @Builder
   HomeHeaderOverlay() {
-    Row({ space: 16 }) {
+    Row({ space: 22 }) {
       Text($r('app.string.weibo_recommend_title'))
-        .fontSize(fs(16, this.fontScale))
+        .fontSize(fs(18, this.fontScale))
         .fontWeight(this.homeMode === WeiboTimelineMode.Recommend ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.homeMode === WeiboTimelineMode.Recommend ? this.accentColor : $r('sys.color.font_primary'))
         .backgroundColor(Theme.segGlass(this.isDark, this.homeMode === WeiboTimelineMode.Recommend))
@@ -514,10 +567,10 @@ struct Index {
           { scale: this.homeMode === WeiboTimelineMode.Recommend ? 0.8 : 0.85 })
         .shadow(Theme.segGlassShadow(this.isDark, this.homeMode === WeiboTimelineMode.Recommend))
         .borderRadius(Radius.full)
-        .padding({ left: 22, right: 22, top: 9, bottom: 9 })
+        .padding({ left: 28, right: 28, top: 12, bottom: 12 })
         .onClick(() => { this.homeMode = WeiboTimelineMode.Recommend; })
       Text($r('app.string.weibo_following_title'))
-        .fontSize(fs(16, this.fontScale))
+        .fontSize(fs(18, this.fontScale))
         .fontWeight(this.homeMode === WeiboTimelineMode.Following ? FontWeight.Bold : FontWeight.Medium)
         .fontColor(this.homeMode === WeiboTimelineMode.Following ? this.accentColor : $r('sys.color.font_primary'))
         .backgroundColor(Theme.segGlass(this.isDark, this.homeMode === WeiboTimelineMode.Following))
@@ -526,28 +579,15 @@ struct Index {
           { scale: this.homeMode === WeiboTimelineMode.Following ? 0.8 : 0.85 })
         .shadow(Theme.segGlassShadow(this.isDark, this.homeMode === WeiboTimelineMode.Following))
         .borderRadius(Radius.full)
-        .padding({ left: 22, right: 22, top: 9, bottom: 9 })
+        .padding({ left: 28, right: 28, top: 12, bottom: 12 })
         .onClick(() => { this.homeMode = WeiboTimelineMode.Following; })
-      Blank()
-      Button() {
-        SymbolGlyph($r('sys.symbol.magnifyingglass'))
-          .fontColor([$r('sys.color.icon_primary')])
-          .fontSize(fs(22, this.fontScale))
-          .fontWeight(FontWeight.Bold)
-      }
-      .width(44)
-      .height(44)
-      .backgroundColor(Theme.segGlass(this.isDark, false))
-      .border({ width: 0.5, color: Theme.manualGlassBorder() })
-      .backgroundBlurStyle(BlurStyle.Thin, { scale: 0.85 })
-      .shadow(Theme.segGlassShadow(this.isDark, false))
-      .borderRadius(Radius.full)
-      .accessibilityText($r('app.string.weibo_tab_search'))
-      .onClick(() => { this.switchTab(WeiboTab.Search); })
     }
     .width('100%')
-    .padding({ left: Spacing.lg, right: Spacing.lg, top: this.topAvoidAreaVp() })
+    .justifyContent(FlexAlign.Center)
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: Spacing.lg, right: Spacing.lg, top: 18 })
     .backgroundColor(Color.Transparent)
+    .hitTestBehavior(HitTestMode.Transparent)
     .zIndex(15)
   }
 
@@ -592,24 +632,10 @@ struct Index {
     }, (version: number): string => version.toString())
   }
 
-  /** Reference project's official Navigation title slot: interactive material provides press glow. */
+  /** Native title slot keeps only the search entry; the feed switch lives in HomePage. */
   @Builder
   HomeTitleBar() {
-    Row({ space: 16 }) {
-      Text($r('app.string.weibo_recommend_title'))
-        .fontSize(fs(16, this.fontScale))
-        .fontWeight(this.homeMode === WeiboTimelineMode.Recommend ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.homeMode === WeiboTimelineMode.Recommend ? this.accentColor : $r('sys.color.font_primary'))
-        .borderRadius(Radius.full)
-        .padding({ left: 22, right: 22, top: 9, bottom: 9 })
-        .onClick(() => { this.homeMode = WeiboTimelineMode.Recommend; })
-      Text($r('app.string.weibo_following_title'))
-        .fontSize(fs(16, this.fontScale))
-        .fontWeight(this.homeMode === WeiboTimelineMode.Following ? FontWeight.Bold : FontWeight.Medium)
-        .fontColor(this.homeMode === WeiboTimelineMode.Following ? this.accentColor : $r('sys.color.font_primary'))
-        .borderRadius(Radius.full)
-        .padding({ left: 22, right: 22, top: 9, bottom: 9 })
-        .onClick(() => { this.homeMode = WeiboTimelineMode.Following; })
+    Row() {
       Blank()
       Button() {
         SymbolGlyph($r('sys.symbol.magnifyingglass'))
@@ -618,66 +644,151 @@ struct Index {
       }
       .width(44)
       .height(44)
-      .backgroundColor(Color.Transparent)
+      .backgroundColor(Theme.segGlass(this.isDark, false))
+      .border({ width: 0.5, color: Theme.manualGlassBorder() })
+      .backgroundBlurStyle(BlurStyle.Thin, { scale: 0.85 })
+      .shadow(Theme.segGlassShadow(this.isDark, false))
       .borderRadius(Radius.full)
       .accessibilityText($r('app.string.weibo_tab_search'))
       .onClick(() => { this.switchTab(WeiboTab.Search); })
     }
     .width('100%')
     .padding({ left: Spacing.lg, right: Spacing.lg })
+    .alignItems(VerticalAlign.Center)
     .backgroundColor(Color.Transparent)
   }
 
-  /** HarmonyX-style title-bar bottom region: a material search field below the native title. */
+  /**
+   * Search field pinned at the top of the Search tab.
+   * x86/PC fix: use a plain TextInput with no scale/renderGroup/clip transforms.
+   * The previous Search-inside-Stack with `.scale()` made the hit region
+   * mismatch the painted field on 2in1, so taps never focused the input.
+   */
   @Builder
   WeiboSearchBottomBuilder(): void {
     if (this.selectedTab === WeiboTab.Search) {
-      Row() {
-        Stack() {
-        Search({
-          value: this.weiboSearchText,
-          placeholder: $r('app.string.weibo_search_placeholder')
-        })
-          .width('100%')
-          .height(38)
-          .backgroundColor(Color.Transparent)
+      Row({ space: Spacing.sm }) {
+        Text('<')
+          .fontSize(fs(24, this.fontScale))
           .fontColor(Theme.textPrimary(this.isDark))
+          .width(32)
+          .textAlign(TextAlign.Center)
+          .onClick((): void => { this.switchTab(this.searchOriginTab); })
+        TextInput({
+          placeholder: $r('app.string.weibo_search_placeholder'),
+          text: this.weiboSearchText
+        })
+          .id('weibo_search_input')
+          .layoutWeight(1)
+          .height(56)
+          .fontSize(fs(16, this.fontScale))
+          .backgroundColor(Theme.bgSurface(this.isDark))
+          .fontColor(Theme.textPrimary(this.isDark))
+          .placeholderColor(Theme.textSecondary(this.isDark))
+          .borderRadius(Radius.lg)
+          // x86/PC: the old 0.5vp glass border was invisible; use a solid,
+          // high-contrast outline so the input is obvious on a large screen.
+          .border({ width: 1.5, color: Theme.textSecondary(this.isDark) })
+          .padding({ left: Spacing.md, right: Spacing.md })
+          .focusable(true)
           .onChange((value: string): void => {
             this.weiboSearchText = value;
           })
           .onFocus((): void => { this.setSearchFocused(true); })
           .onBlur((): void => { this.setSearchFocused(false); })
-          .onSubmit((value: string): void => this.submitWeiboSearch(value))
-      }
-      .width('88%')
-      .height(38)
-      .scale({ x: this.searchFocusScale, y: this.searchFocusScale })
-      .opacity(this.searchFocusOpacity)
-      .renderGroup(true)
-      .borderRadius(Radius.full)
-      .clip(true)
+          .onSubmit((): void => this.submitWeiboSearch(this.weiboSearchText))
+        Button($r('app.string.weibo_search_action'))
+          .height(56)
+          .fontSize(fs(15, this.fontScale))
+          .backgroundColor(Theme.brand())
+          .fontColor(Color.White)
+          .borderRadius(Radius.lg)
+          .onClick((): void => this.submitWeiboSearch(this.weiboSearchText))
       }
       .width('100%')
-      .height(56)
+      // Limit the field on wide PC windows instead of stretching across the whole tab.
+      .constraintSize({ maxWidth: 700 })
+      .height(72)
+      .padding({ left: Spacing.lg, right: Spacing.lg })
       .justifyContent(FlexAlign.Center)
     }
   }
 
   @Builder
   HomePage() {
-    this.HomeFeedContent()
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.HomeFeedContent()
+      this.HomeHeaderOverlay()
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
   MessagesPage() {
     Column() {
-      WeiboNotifications({
-        topInset: this.contentTopInset(),
-        onOpenPost: (postId: string): void => { this.openPostById(postId); }
-      })
+      if (!this.chatOpenGlobal) {
+      Row({ space: 48 }) {
+        Column({ space: 6 }) {
+          Text('动态')
+            .fontSize(fs(17, this.fontScale))
+            .fontWeight(this.messagesSection === 0 ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.messagesSection === 0 ? this.accentColor : Theme.textSecondary(this.isDark))
+          if (this.messagesSection === 0) {
+            Row()
+              .width(28)
+              .height(2)
+              .borderRadius(1)
+              .backgroundColor(this.accentColor)
+          }
+        }
+        .padding({ left: 18, right: 18, top: 6, bottom: 6 })
+        .onClick((): void => { this.messagesSection = 0; })
+        Column({ space: 6 }) {
+          Text('消息')
+            .fontSize(fs(17, this.fontScale))
+            .fontWeight(this.messagesSection === 1 ? FontWeight.Bold : FontWeight.Medium)
+            .fontColor(this.messagesSection === 1 ? this.accentColor : Theme.textSecondary(this.isDark))
+          if (this.messagesSection === 1) {
+            Row()
+              .width(28)
+              .height(2)
+              .borderRadius(1)
+              .backgroundColor(this.accentColor)
+          }
+        }
+        .padding({ left: 18, right: 18, top: 6, bottom: 6 })
+        .onClick((): void => { this.messagesSection = 1; })
+      }
+      .width('100%')
+      .height(48)
+      .justifyContent(FlexAlign.Center)
+      }
+
+      // Keep both branches mounted: switching sections must not re-fetch the feed.
+      Stack() {
+        WeiboHomeTab({
+          mode: WeiboTimelineMode.Following,
+          showHeader: false,
+          topFade: false,
+          topInset: 8,
+          bottomInset: 128,
+          onOpenPost: (post: WeiboPost): void => this.openPostDetail(post),
+          onOpenUserProfile: (userId: string, userName: string): void => this.openUserProfile(userId, userName)
+        })
+          .visibility(this.messagesSection === 0 ? Visibility.Visible : Visibility.Hidden)
+        WeiboNotifications({
+          topInset: 0,
+          onOpenPost: (postId: string): void => { this.openPostById(postId); }
+        })
+          .visibility(this.messagesSection === 1 ? Visibility.Visible : Visibility.Hidden)
+      }
+      .width('100%')
+      .layoutWeight(1)
     }
     .width('100%')
     .height('100%')
+    .padding({ top: this.chatOpenGlobal ? 0 : this.contentTopInset() })
     .backgroundColor(Theme.bg(this.isDark))
     .translate({ x: this.messagesTranslateX })
     .opacity(this.messagesOpacity)
@@ -767,6 +878,46 @@ struct Index {
     });
   }
 
+  /** Mirrors the mobile client's "退出登录": clears the WebView session jar and
+   *  every app-saved cookie so the next login starts from a genuinely clean
+   *  state. This is what lets weibo.com and m.weibo.cn each issue their own SUB
+   *  again (the desktop ajax endpoints need the weibo.com-domain one). */
+  private async logoutWeibo(): Promise<void> {
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(false);
+    } catch (error) {
+      // Cookie jar may not be initialised; app-side state is still cleared.
+    }
+    const auth: WeiboAuthManager = WeiboAuthManager.getInstance();
+    await auth.setCookie('');
+    await auth.setDesktopCookie('');
+    await auth.setTargetUserId('');
+    this.accountProfile = null;
+    AppStorage.setOrCreate<number>('weiboAuthTick', (AppStorage.get<number>('weiboAuthTick') ?? 0) + 1);
+    this.getUIContext().getPromptAction().showToast({ message: '已退出登录' });
+  }
+
+  /** Login / re-login entry. Kept near the top of the account card so it is
+   *  visible without scrolling to the very bottom (x86/PC usability fix). */
+  @Builder
+  LoginActionButton() {
+    Button(this.cookieConfigured ? $r('app.string.weibo_login_reauth') : $r('app.string.weibo_login_title'))
+      .width('100%')
+      .height(48)
+      .fontSize(fs(15, this.fontScale))
+      .backgroundColor(Theme.manualGlass(this.isDark, true))
+      .fontColor(Color.White)
+      .border({ width: 0.5, color: Theme.manualGlassBorder() })
+      .shadow(Theme.glassShadowStyle())
+      .backgroundEffect(ImmBlur.accent())
+      .borderRadius(Radius.full)
+      .onClick(() => {
+        this.getUIContext().getRouter().pushUrl({ url: 'pages/WeiboLogin' }).catch(() => {
+          this.getUIContext().getPromptAction().showToast({ message: '登录页打开失败，请稍后重试' });
+        });
+      })
+  }
+
   @Builder
   MinePage() {
     Scroll(this.mineScroller) {
@@ -850,6 +1001,21 @@ struct Index {
           .borderRadius(Radius.postCard)
         }
 
+        // x86/PC: 登录入口紧贴账号卡片，进入"我的"即可见，无需滑到最底部。
+        this.LoginActionButton()
+        // 对齐手机端：登录态下提供「退出登录」，可清除登录态后用全新会话重新登录。
+        if (this.cookieConfigured) {
+          Button('退出登录')
+            .width('100%')
+            .height(44)
+            .fontSize(fs(14, this.fontScale))
+            .fontColor(Theme.danger())
+            .backgroundColor(Color.Transparent)
+            .border({ width: 0.5, color: Theme.manualGlassBorder() })
+            .borderRadius(Radius.full)
+            .onClick(() => { this.logoutWeibo(); })
+        }
+
         this.MineEntry($r('sys.symbol.doc'), '我的微博', '读取当前登录账号发布的微博', () => { this.openMyPosts(); })
         this.MineEntry($r('sys.symbol.person_2'), '关注动态', '查看我关注的用户最新微博', () => { this.openFollowing(); })
         this.MineEntry($r('sys.symbol.star'), '我的收藏', '微博公开接口暂不返回收藏列表', () => {
@@ -862,22 +1028,6 @@ struct Index {
         this.MineEntry($r('sys.symbol.gearshape'), '软件设置', '主题色、应用语言与深浅色模式', () => { this.openSettings(); })
         this.MineEntry($r('sys.symbol.info_circle'), $r('app.string.weibo_software_about_entry'),
           $r('app.string.weibo_software_about_entry_description'), () => { this.openAboutSoftware(); })
-
-        Button(this.cookieConfigured ? $r('app.string.weibo_login_reauth') : $r('app.string.weibo_login_title'))
-          .width('100%')
-          .height(48)
-          .fontSize(fs(15, this.fontScale))
-          .backgroundColor(Theme.manualGlass(this.isDark, true))
-          .fontColor(Color.White)
-          .border({ width: 0.5, color: Theme.manualGlassBorder() })
-          .shadow(Theme.glassShadowStyle())
-          .backgroundEffect(ImmBlur.accent())
-          .borderRadius(Radius.full)
-          .onClick(() => {
-            this.getUIContext().getRouter().pushUrl({ url: 'pages/WeiboLogin' }).catch(() => {
-              this.getUIContext().getPromptAction().showToast({ message: '登录页打开失败，请稍后重试' });
-            });
-          })
       }
       .width('100%')
       .padding({ top: this.contentTopInset(), left: Spacing.lg, right: Spacing.lg, bottom: 120 })
@@ -934,7 +1084,12 @@ struct Index {
         pageScroller: this.discoverScroller,
         topInset: this.contentTopInset(),
         animationTrigger: this.page2Enter,
-        exitTrigger: this.page2Exit
+        exitTrigger: this.page2Exit,
+        onSearchWord: (word: string): void => {
+          this.searchFromHot = true;
+          this.switchTab(WeiboTab.Search);
+          this.submitWeiboSearch(word);
+        }
       })
     }
     .tabBar(this.hdsTabBar(this.symbolFor(WeiboTab.Discover), $r('app.string.weibo_tab_discover')))

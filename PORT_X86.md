@@ -1,4 +1,4 @@
-# WeiboPura x86 移植说明（开鸿 OS x86 · API23 · v0.5）
+# WeiboPura x86 移植说明（开鸿 OS x86 · API23 · v0.17）
 
 上游：`https://github.com/haohaoai0/WeiboPura`（GPLv3，是 `a307608689-afk/TiebaPura` 的 fork）。
 本工程是其在 **Kaihong OS(x86) 6.1 / OpenHarmony API23 / ark13** 上的移植版。上游 README 见 `README.md`。
@@ -11,7 +11,14 @@
 | v0.2 | `WeiboPura-x86_64-v0.2-api23-signed.hap` | 剥离 API26 材质，真 API23 编译，min/target/compile 全 23 |
 | v0.3 | `WeiboPura-x86_64-v0.3-alc-renew-signed.hap` | 加入 ALC/ALF 自动续期 |
 | v0.4 | `WeiboPura-x86_64-v0.4-uifix-signed.hap` | 修复图片裁切/窗口全屏/关注消息/搜索框四个问题 |
-| **v0.5** | **`WeiboPura-x86_64-v0.5-cookiefix-signed.hap`** | **消息/关注失败快速诊断：缩短超时、HTML 重定向识别、cookie 缺域明确提示（当前推荐）** |
+| v0.5 | `WeiboPura-x86_64-v0.5-cookiefix-signed.hap` | 消息/关注失败快速诊断：缩短超时、HTML 重定向识别、cookie 缺域明确提示 |
+| v0.11 | `WeiboPura-x86_64-v0.11-originalflow-signed.hap` | 回退原作移动 UA + 单一干净 cookie，关注/消息恢复真实数据 |
+| v0.12 | `WeiboPura-x86_64-v0.12-ui-signed.hap` | 发现页两列热搜+跳转搜索、搜索返回/清空、消息页动态/消息双栏 |
+| v0.13 | `WeiboPura-x86_64-v0.13-notices-signed.hap` | 会话列表（msglist）、动态页顶部渐隐修复 |
+| v0.14 | `WeiboPura-x86_64-v0.14-chat-signed.hap` | 聊天详情框架与单聊/群聊接口 |
+| v0.15 | `WeiboPura-x86_64-v0.15-uifix-signed.hap` | 首页推荐/关注居中下移放大 |
+| v0.16 | `WeiboPura-x86_64-v0.16-chatfix-signed.hap` | 群聊识别（scheme 的 gid/uid）、首次登录引导 |
+| **v0.17** | **`WeiboPura-x86_64-v0.17-chatui-signed.hap`** | **聊天页布局修正（顶栏/输入框）+ 字号优化（当前推荐）** |
 
 包内自查（v0.4）：
 - `versionName: 1.0.3`、`versionCode: 1000003`
@@ -113,6 +120,28 @@ Pop-Location
 
 > 关于"逆向 View"：View 是 ark24 + 无源码 + API26，与 Pilicore 同类死局（ark24→ark13 仅格式兼容、指令集不兼容，无汇编器可做降级）。其唯一价值 ALC 续期已在 v0.3 用 ArkTS 重写进来。不采用。
 
+## v0.11：关注/消息"接口不可用"的真正根因（对齐原作，已实测修好）
+
+v0.7~v0.10 一直在错的方向上修：换接口路径、分域存 cookie、加退出登录按钮，均未解决。用户一句"手机识别登录就自动完成，移植版要手动点"点破了根因——**是我自己引入的两处偏离**：
+
+1. **登录 UA 被我改成桌面 UA**：原作（`_weibopura_src/pages/WeiboLogin.ets`）用移动 UA `...(Linux; HarmonyOS)...WeiboPura/1.0` 登录，微博成功后跨域到 `m.weibo.cn`，`onPageEnd` 自动检测到 SUB → 自动完成登录。我改成桌面 UA 后会话停在 `weibo.com`，`m.weibo.cn` 域无 SUB → 自动检测失效 → 必须手动点"完成登录"。
+2. **cookie 被多域合并污染**：`collectFromWebview()`/`collectDesktopCookie()` 把 weibo.com、passport.weibo.com、login.sina.com.cn、passport.sina.com.cn、sina.com.cn 五个域的 cookie 按名字合并，后写的 passport/sina 临时 SUB 覆盖真实登录 SUB → 桌面接口全部 `ok=-100`。
+
+**修复（回到原作验证过的配置）**：
+- 登录 UA 改回移动 UA，恢复自动登录链路（用户观察的"自动完成"）。
+- `captureLoginCookie()` 只存单一 `m.weibo.cn` cookie，不再合并多域；清空遗留的分离 desktop cookie。
+- `getDesktopCookie()` 改为返回主 cookie（原作证明一个 m.weibo.cn cookie 就能调 `weibo.com/ajax/*`）。
+- 关注接口从 View 清单的 `unreadfriendstimeline + list_id` 改回原作的 `friendstimeline?count=20&max_id=`（无 list_id）。
+- 消息接口、点赞桌面调用改用主 cookie。
+- `tryRenewOnAuthFailure()` 改为 no-op、登录后不再立即 `trigger()`：切断"失败→续期→bump tick→重载→再失败"的刷新死循环；续期只由 Index 的 `maybeRenew()`（12 天周期）负责。`finish()` 续期只写单一 m.weibo.cn cookie，不再合并污染。
+
+**实测（MateBook Pro 模拟器，v0.11，用现有登录态，无需重登）**：
+- 关注页：数码闲聊站、定焦数码、人民日报等真实关注动态全部加载，无报错、无反复刷新 ✅
+- 消息页：`@我的` 显示真实 @ 消息（随遇而安N99），无报错、无反复刷新 ✅
+- 搜索框：可正常输入（截图显示键入的 "test"）——之前的"无法输入"是自动化坐标落点偏了，非代码 bug ✅
+
+产物：`WeiboPura-x86_64-v0.11-originalflow-signed.hap`（编译 BUILD SUCCESSFUL、签名 Verify success、已装模拟器）
+
 ## 验证状态
 
 - ✅ 编译：`BUILD SUCCESSFUL`；签名：`Verify success`
@@ -120,7 +149,8 @@ Pop-Location
 - ✅ x86_64 模拟器（MatePad Pro 13 / API26）实测：冷启动、欢迎页、主界面、我的页、软件设置页均正常渲染，无闪退、无 WeiboPura 崩溃日志（截图见 `verify_screenshots/`）
 - ✅ v0.4 模拟器复验（MatePad Pro 13 / 平板形态）：搜索页顶部搜索框已恢复（`09_v0.4搜索页含搜索框`）、消息页 `@我的/评论/赞` 三 Tab 真实骨架替代占位（`10_v0.4消息页三Tab`）、发现页热搜榜正常加载、无崩溃
 - ✅ v0.4 PC 形态补验（MateBook Pro / 2in1，3120×2080）：安装后冷启动正常，系统标题栏（含最小化/最大化/关闭）完整绘制、底部 Dock 任务栏未被遮挡、应用内底部五 Tab（首页/发现/搜索/消息/我的）全部在窗口内可见——**`setWindowLayoutFullScreen(false)` 的 2in1 分支生效，第 2 项修复确认**（截图 `../_wp_api23_verify/MB01~MB05`）。关注 Tab 未登录时正确提示"请先在'我的'中粘贴你自己的微博登录 Cookie"，登录守卫正常。
-- ⏳ 真机待验：文章卡片渲染实际效果（需登录态下带 page_info 的微博）、关注移动端回退真实数据、消息三类通知真实数据、微博登录、cookie 是否含 ALF/ALC、续期全链路、分享剪贴板兜底交互（这些依赖真实登录态/真实网络）
+- ✅ v0.11 模拟器复验（MateBook Pro，登录态下）：关注页真实关注动态加载、消息页真实 @ 消息加载、均不再反复刷新；搜索框可输入（截图 `verify_screenshots/v11_follow.jpeg`、`v11_msg2.jpeg`、`v11_searchtype.jpeg`）
+- ⏳ 真机待验：文章卡片渲染实际效果（需登录态下带 page_info 的微博）、评论/赞两类通知真实数据、微博登录自动完成链路（v0.11 已改回移动 UA，需退出登录后用新登录验证）、cookie 是否含 ALF/ALC、续期全链路（12 天周期）、分享剪贴板兜底交互
 - 📌 验证设备约定（2026-12-20 用户确认）：已删除 MatePad Pro 13 模拟器，今后统一用 **MateBook Pro（PC/2in1）模拟器**验证。启动命令：`Emulator.exe -start "MateBook Pro" -noWindow -hdcPort 10001 -bootMode coldboot`；hdc 用 `-t 127.0.0.1:10001`；安装 HAP 须在工程目录下用相对路径（绝对路径会被 hdc 拼到 cwd 后面）；截图须 `export MSYS_NO_PATHCONV=1` 否则 `/data/local/tmp` 被 Git Bash 改写。
 
 ## 许可证与开源义务（GPLv3）

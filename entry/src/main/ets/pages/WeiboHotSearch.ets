@@ -17,6 +17,8 @@ type TabAnimationDirection = 'left' | 'right';
 @Component
 export struct WeiboHotSearch {
   pageScroller: Scroller = new Scroller();
+  /** Tap a hot topic: jump to the Search tab and run the search for that word. */
+  onSearchWord: (word: string) => void = (_word: string): void => {};
   @Prop topInset: number = 64;
   @Prop @Watch('onEnter') animationTrigger: number = 0;
   @Prop @Watch('onExit') exitTrigger: number = 0;
@@ -104,44 +106,49 @@ export struct WeiboHotSearch {
   }
 
   @Builder
-  TopicRow(topic: WeiboHotTopic) {
-    Row({ space: Spacing.md }) {
-      Text(`${topic.rank}`)
-        .width(26)
-        .fontSize(fs(14, this.fontScale))
-        .fontWeight(topic.rank <= 3 ? FontWeight.Bold : FontWeight.Regular)
-        .fontColor(topic.rank <= 3 ? Theme.brand() : Theme.textSecondary(this.isDark))
-        .textAlign(TextAlign.Center)
-      Column({ space: 4 }) {
-        Row({ space: Spacing.sm }) {
-          Text(topic.word)
-            .fontSize(fs(15, this.fontScale))
-            .fontColor(Theme.textPrimary(this.isDark))
-            .fontWeight(FontWeight.Medium)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .layoutWeight(1)
-          if (topic.label.length > 0) {
-            Text(topic.label)
-              .fontSize(fs(11, this.fontScale))
-              .fontColor(Theme.brand())
-          }
+  TopicCard(topic: WeiboHotTopic) {
+    Column({ space: 5 }) {
+      Row({ space: 5 }) {
+        Text(`${topic.rank}`)
+          .width(20)
+          .fontSize(fs(13, this.fontScale))
+          .fontWeight(topic.rank <= 3 ? FontWeight.Bold : FontWeight.Regular)
+          .fontColor(topic.rank <= 3 ? Theme.brand() : Theme.textSecondary(this.isDark))
+          .textAlign(TextAlign.Center)
+        Text(topic.word)
+          .fontSize(fs(14, this.fontScale))
+          .fontColor(Theme.textPrimary(this.isDark))
+          .fontWeight(FontWeight.Medium)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        if (topic.label.length > 0) {
+          Text(topic.label)
+            .fontSize(fs(10, this.fontScale))
+            .fontColor(Theme.brand())
         }
-        .width('100%')
-        Text(`${topic.heat}`)
-          .fontSize(fs(11, this.fontScale))
-          .fontColor(Theme.textTertiary(this.isDark))
       }
-      .layoutWeight(1)
-      .alignItems(HorizontalAlign.Start)
+      .width('100%')
+      Text(`${topic.heat}`)
+        .fontSize(fs(10, this.fontScale))
+        .fontColor(Theme.textTertiary(this.isDark))
+        .maxLines(1)
     }
-    .width('100%')
-    .padding(Spacing.lg)
+    .width('48%')
+    .margin({ bottom: Spacing.sm })
+    .alignItems(HorizontalAlign.Start)
+    .padding({ top: 11, bottom: 11, left: Spacing.md, right: Spacing.md })
     .backgroundColor(Theme.sheetGlass(this.isDark))
     .backgroundBlurStyle(BlurStyle.Regular, { scale: 0.85 })
     .border({ width: 0.5, color: Theme.manualGlassBorder() })
     .shadow(Theme.glassShadowStyle())
-    .borderRadius(Radius.postCard)
+    .borderRadius(Radius.lg)
+    .onClick((): void => {
+      const word: string = topic.word.trim();
+      if (word.length > 0) {
+        this.onSearchWord(word);
+      }
+    })
   }
 
   build() {
@@ -161,9 +168,9 @@ export struct WeiboHotSearch {
           EmptyView({ message: $r('app.string.weibo_hot_empty'), icon: '○' })
             .height(360)
         } else if (this.state === HotLoadState.Success) {
-          Column({ space: Spacing.sm }) {
+          Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
             ForEach(this.topics, (topic: WeiboHotTopic): void => {
-              this.TopicRow(topic)
+              this.TopicCard(topic)
             }, (topic: WeiboHotTopic): string => `${topic.rank}_${topic.word}`)
           }
           .width('100%')

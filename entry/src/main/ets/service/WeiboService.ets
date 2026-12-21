@@ -1,7 +1,7 @@
 import { formatWeiboTime, stripHtml } from '../common/Constants';
 import { rcp } from '../compat/rcp';
 import { WeiboHttpClient } from '../network/WeiboHttpClient';
-import { WeiboArticleCard, WeiboComment, WeiboCommentsPage, WeiboHotTopic, WeiboNotification, WeiboPost, WeiboSuggestion, WeiboTimelinePage, WeiboUser } from '../model/WeiboModel';
+import { WeiboArticleCard, WeiboChatMessage, WeiboChatSession, WeiboComment, WeiboCommentsPage, WeiboHotTopic, WeiboNotification, WeiboPost, WeiboSuggestion, WeiboTimelinePage, WeiboUser } from '../model/WeiboModel';
 import { WeiboAuthManager } from './WeiboAuthManager';
 import { WeiboVisitorSession } from './WeiboVisitorSession';
 import { WeiboAlcRenewManager } from './WeiboAlcRenewManager';
@@ -9,6 +9,10 @@ import { WeiboAlcRenewManager } from './WeiboAlcRenewManager';
 interface WeiboApiResponse {
   ok?: number;
   msg?: string;
+  // Desktop ajax endpoints use `message` (not `msg`) for errors and `url` for
+  // the SSO/login redirect. Reading only `msg` swallowed every real error and
+  // turned it into a generic "接口暂不可用".
+  message?: string;
   url?: string;
   data?: WeiboResponseData;
 }
@@ -35,11 +39,14 @@ interface WeiboConfigData {
 interface WeiboFollowingTimelineResponse {
   ok?: number;
   msg?: string;
+  message?: string;
+  url?: string;
   statuses?: WeiboPostJson[];
   max_id?: string | number;
 }
 
-/** Desktop message-center response: { ok, data: { items: [...] } }. */
+/** Desktop message-center responses. Each type has its own data-list key:
+ *  @me -> data.statuses[], comments -> data.comments[], likes -> data.attitudes[]. */
 interface WeiboNotificationJson {
   id?: string | number;
   created_at?: string;
@@ -50,14 +57,81 @@ interface WeiboNotificationJson {
   status?: WeiboPostJson;
   mid?: string | number;
   idstr?: string;
+  // Comment notices nest the author under `user` and the source post under `status`.
+  // Attitude notices may expose the object as `object_id` / `object_title`.
+  object_id?: string | number;
+  object_title?: string;
 }
 interface WeiboNotificationDataJson {
+  statuses?: WeiboNotificationJson[];
+  comments?: WeiboNotificationJson[];
+  attitudes?: WeiboNotificationJson[];
   items?: WeiboNotificationJson[];
 }
 interface WeiboNotificationResponse {
   ok?: number;
   msg?: string;
+  message?: string;
+  url?: string;
   data?: WeiboNotificationDataJson;
+}
+
+interface WeiboChatTextJson {
+  text?: string;
+}
+
+/** m.weibo.cn/message/msglist: one entry per DM, group chat or system notice. */
+interface WeiboChatSessionJson {
+  id?: string | number;
+  user?: WeiboUserJson;
+  group?: WeiboUserJson;
+  chat_group?: WeiboUserJson;
+  text?: string | WeiboChatTextJson;
+  created_at?: string | number;
+  unread?: string | number;
+  scheme?: string;
+}
+
+interface WeiboChatListDataJson {
+  list?: WeiboChatSessionJson[];
+  msgs?: WeiboChatSessionJson[];
+}
+
+interface WeiboChatListResponse {
+  ok?: number;
+  msg?: string;
+  message?: string;
+  data?: WeiboChatSessionJson[] | WeiboChatListDataJson;
+}
+
+/** m.weibo.cn/api/chat/list and /api/groupchat/list share this message shape. */
+interface WeiboChatMessageJson {
+  id?: string | number;
+  mid?: string | number;
+  sender_id?: string | number;
+  from?: string | number;
+  text?: string | WeiboChatTextJson;
+  content?: string;
+  created_at?: string | number;
+  media_type?: string | number;
+  thumbnail_pic?: string;
+  bmiddle_pic?: string;
+  original_pic?: string;
+  user?: WeiboUserJson;
+  sender?: WeiboUserJson;
+}
+
+interface WeiboChatMessagesDataJson {
+  msgs?: WeiboChatMessageJson[];
+  users?: WeiboUserJson[] | Record<string, WeiboUserJson>;
+}
+
+interface WeiboChatMessagesResponse {
+  ok?: number;
+  msg?: string;
+  message?: string;
+  error?: string;
+  data?: WeiboChatMessagesDataJson;
 }
 
 interface WeiboResponseData {
@@ -96,6 +170,7 @@ interface WeiboUserJson {
   screen_name?: string;
   description?: string;
   avatar_hd?: string;
+  avatar_large?: string;
   profile_image_url?: string;
   cover_image_phone?: string;
   followers_count?: string | number;
@@ -261,41 +336,83 @@ export class WeiboService {
   }
 
   /**
-   * The logged-in account's following timeline. The mobile `231093` container
-   * lists followed users, while this desktop feed returns their actual posts.
+   * Resolve the current account's numeric uid from the authenticated mobile
+   * config. The desktop "following" timeline requires it to build `list_id`.
+   * Returns an empty string when the session is not a valid login.
+   */
+  private async resolveCurrentUid(cookie: string): Promise<string> {
+    try {
+      const raw: string = await WeiboHttpClient.get('https://m.weibo.cn/api/config', cookie);
+      const config: WeiboConfigResponse = JSON.parse(raw) as WeiboConfigResponse;
+      return config.data?.uid?.trim() ?? '';
+    } catch (error) {
+      return '';
+    }
+  }
+
+  /**
+   * The logged-in account's following timeline.
+   * Endpoint/parameters follow the working View 1.7.0 client: the "following"
+   * tab uses `unreadfriendstimeline` with `list_id=10001{uid}`, while
+   * `friendstimeline` is the separate "latest" feed. WeiboPura previously
+   * called friendstimeline without the required `list_id`, so the server
+   * rejected it as "接口不可用".
    */
   async fetchFollowingTimeline(maxId: string): Promise<WeiboTimelinePage> {
     const cookie: string = this.requireAccountCookie();
     const cursor: string = maxId.trim().length > 0 ? maxId.trim() : '0';
-    // Primary: desktop friend timeline (the real "following" feed).
+    const uid: string = await this.resolveCurrentUid(cookie);
+    // Primary: the SAME endpoint the upstream mobile client uses. It calls
+    // weibo.com/ajax/feed/friendstimeline with the single m.weibo.cn login
+    // cookie and works. The earlier unreadfriendstimeline + list_id variant
+    // came from the View endpoint list and returned ok=-100 on x86.
     let primaryMessage: string = '微博关注动态接口暂不可用，请稍后重试';
     try {
       const raw: string = await WeiboHttpClient.getDesktop(
-        `https://weibo.com/ajax/feed/friendstimeline?count=20&max_id=${encodeURIComponent(cursor)}`, cookie);
+        `https://weibo.com/ajax/feed/friendstimeline?count=20&max_id=${encodeURIComponent(cursor)}`,
+        cookie);
       return this.followingPageFromResponse(raw, cursor);
     } catch (primaryError) {
       primaryMessage = (primaryError as Error).message ?? primaryMessage;
-      // x86 容灾：粘贴的 Cookie 常来自 m.weibo.cn（缺 weibo.com 域的 XSRF/SUB），
-      // 桌面接口会失败。回退到移动端关注容器（cards 格式），用同一账号 Cookie 读取。
+      // x86 容灾：桌面 /ajax/feed/* 需要 .weibo.com 域登录态（实测访客 SUB 返回
+      // 403 {"ok":0,"message":"请登录后使用"}）。回退到移动端关注容器，用同一
+      // 账号 Cookie 读取。容器 ID 必须是 `231093_-_selffollowed`；裸 `231093`
+      // 实测返回 ok:0「这里还没有内容」。
+      let mobileMessage: string = '';
       try {
         const mobileRaw: string = await WeiboHttpClient.get(
-          `https://m.weibo.cn/api/container/getIndex?containerid=231093&page=1`, cookie);
+          `https://m.weibo.cn/api/container/getIndex?containerid=231093_-_selffollowed&page=1`, cookie);
         const posts: WeiboPost[] = this.postsFromResponse(mobileRaw);
         if (posts.length > 0) {
           return { items: posts, nextMaxId: '', hasMore: false };
         }
+        mobileMessage = '移动端关注容器为空';
       } catch (mobileError) {
-        // Fall through to the original, more specific desktop error.
+        mobileMessage = (mobileError as Error).message ?? '移动端关注容器请求失败';
       }
-      // Both routes failed. If the cookie lacks the desktop-domain ticket,
-      // say so explicitly instead of a generic "接口不可用".
-      if (!/(?:^|;\s*)XSRF-TOKEN=/.test(cookie)
-        && !/(?:^|;\s*)ALC=/.test(cookie) && !/(?:^|;\s*)ALF=/.test(cookie)) {
-        this.tryRenewOnAuthFailure();
-        throw new Error('关注动态需要完整登录态：当前 Cookie 缺少 weibo.com 域凭证，请在“我的”里重新登录或粘贴完整 Cookie');
-      }
-      throw new Error(primaryMessage);
+      // 明确的诊断：把服务端真实错误、uid、Cookie 关键字段有无都暴露出来，
+      // 不再吞成「接口暂不可用」。
+      const cookieDiag: string = this.cookieDiagnostics(cookie);
+      const detail: string = `uid=${uid || '无'} | ${cookieDiag} | 桌面:${primaryMessage} | 移动:${mobileMessage}`;
+      this.tryRenewOnAuthFailure();
+      throw new Error(`关注动态读取失败（${detail}）`);
     }
+  }
+
+  /** Non-secret Cookie field report for diagnostics: field presence only, never values. */
+  private cookieDiagnostics(cookie: string): string {
+    const fields: string[] = ['SUB', 'SUBP', 'XSRF-TOKEN', 'ALC', 'ALF', 'SSOLoginState', 'SCF'];
+    const present: string[] = [];
+    const absent: string[] = [];
+    for (const field of fields) {
+      const pattern: RegExp = new RegExp('(?:^|;\\s*)' + field.replace('-', '\\-') + '=');
+      if (pattern.test(cookie)) {
+        present.push(field);
+      } else {
+        absent.push(field);
+      }
+    }
+    return `Cookie有[${present.join(',') || '无'}] 缺[${absent.join(',') || '无'}]`;
   }
 
   /**
@@ -434,25 +551,23 @@ export class WeiboService {
   /**
    * Message-center notifications for the logged-in account.
    * type: 0 = @me, 1 = comments on my posts, 2 = likes.
-   * Uses the desktop ajax endpoints that Weibo's own message center calls.
+   * Endpoints follow the working View 1.7.0 client (verified reachable: HTTP 200):
+   *   @me     GET weibo.com/ajax/statuses/mentions   -> data.statuses[]
+   *   comment GET weibo.com/ajax/message/cmt         -> data.comments[]
+   *   like    GET weibo.com/ajax/message/attitudes   -> data.attitudes[]
+   * WeiboPura previously called /message/mentionsAt and /message/mentionsCmt,
+   * which are dead paths (HTTP 404) on the current server.
    */
   async fetchNotifications(type: number): Promise<WeiboNotification[]> {
     const cookie: string = this.requireAccountCookie();
-    // The desktop ajax message endpoints require a weibo.com-domain session.
-    // A cookie copied from m.weibo.cn has no XSRF-TOKEN, so the request is
-    // redirected to the visitor SSO page and the UI spins forever. Fail fast
-    // with an actionable message instead.
-    if (!/(?:^|;\s*)XSRF-TOKEN=/.test(cookie)) {
-      this.tryRenewOnAuthFailure();
-      throw new Error('当前 Cookie 缺少 weibo.com 域凭证（XSRF-TOKEN），请在“我的”里重新登录，或粘贴完整 Cookie（含 XSRF-TOKEN）');
-    }
     const endpoints: string[] = [
-      'https://weibo.com/ajax/message/mentionsAt',
-      'https://weibo.com/ajax/message/mentionsCmt',
+      'https://weibo.com/ajax/statuses/mentions',
+      'https://weibo.com/ajax/message/cmt',
       'https://weibo.com/ajax/message/attitudes',
     ];
+    const dataKeys: string[] = ['statuses', 'comments', 'attitudes'];
     const safeType: number = type >= 0 && type < endpoints.length ? type : 0;
-    const raw: string = await WeiboHttpClient.getDesktop(endpoints[safeType], cookie);
+    const raw: string = await WeiboHttpClient.getDesktop(`${endpoints[safeType]}?page=1`, cookie);
     // Detect the visitor-SSO HTML redirect before JSON.parse so every HTML
     // response maps to a clear login error, not a parse failure.
     const trimmed: string = raw.trim();
@@ -468,16 +583,38 @@ export class WeiboService {
       throw new Error('微博消息数据解析失败');
     }
     if (response.ok !== 1) {
+      // Desktop ajax uses `message`; ok:-100 + url=login.php means the SUB was
+      // rejected (expired or wrong-domain). Surface it instead of a generic hint.
+      const message: string = (response.message ?? response.msg ?? '').trim();
+      const url: string = response.url ?? '';
       this.tryRenewOnAuthFailure();
-      throw new Error(response.msg?.trim().length ? response.msg!.trim() : '微博消息接口暂不可用，请稍后重试');
+      if (response.ok === -100 || url.includes('login.php') || url.includes('passport')) {
+        throw new Error(`微博未接受当前登录态（ok=${response.ok}${message.length > 0 ? '，' + message : ''}），请在“我的”里重新登录`);
+      }
+      const cookieDiag: string = this.cookieDiagnostics(cookie);
+      throw new Error(`微博消息接口返回 ok=${response.ok}${message.length > 0 ? '，' + message : ''}（${cookieDiag}）`);
     }
-    const items: WeiboNotificationJson[] = response.data?.items ?? [];
+    const data: WeiboNotificationDataJson = response.data ?? {};
+    let items: WeiboNotificationJson[];
+    if (safeType === 0) {
+      items = data.statuses ?? [];
+    } else if (safeType === 1) {
+      items = data.comments ?? data.items ?? [];
+    } else {
+      items = data.attitudes ?? [];
+    }
     const result: WeiboNotification[] = [];
     for (let index: number = 0; index < items.length; index++) {
       const item: WeiboNotificationJson = items[index];
-      const user: WeiboUserJson = item.user ?? item.sender ?? {};
-      const text: string = stripHtml(item.text ?? item.raw_text ?? '');
+      // @me notices are plain statuses; comment/like notices nest the source post.
+      const source: WeiboPostJson | undefined = item.status;
+      const user: WeiboUserJson = item.user ?? item.sender ?? (source?.user ?? {});
+      const rawText: string = item.text ?? item.raw_text ?? source?.text ?? item.object_title ?? '';
+      const text: string = stripHtml(rawText);
       const id: string = item.idstr ?? (item.id === undefined ? '' : `${item.id}`);
+      const sourceId: string = item.mid !== undefined
+        ? `${item.mid}`
+        : (source?.id !== undefined ? `${source.id}` : (item.object_id === undefined ? '' : `${item.object_id}`));
       result.push({
         id: id,
         type: safeType,
@@ -485,12 +622,195 @@ export class WeiboService {
         userAvatar: user.profile_image_url ?? '',
         text: text,
         time: formatWeiboTime(item.created_at ?? ''),
-        sourcePostId: item.mid === undefined
-          ? (item.status?.id === undefined ? '' : `${item.status.id}`)
-          : `${item.mid}`,
+        sourcePostId: sourceId,
       });
     }
     return result;
+  }
+
+  /**
+   * Conversation list shown beneath the @me/comment/like entries on the
+   * phone client's Messages page. Endpoint verified from View 1.7.0:
+   * GET m.weibo.cn/message/msglist?page=1 -> data[] of DM / group / system notices.
+   */
+  async fetchChatSessions(): Promise<WeiboChatSession[]> {
+    const cookie: string = this.requireAccountCookie();
+    const raw: string = await WeiboHttpClient.get('https://m.weibo.cn/message/msglist?page=1', cookie);
+    const trimmed: string = raw.trim();
+    if (trimmed.startsWith('<') || trimmed.includes('passport.weibo.com')) {
+      throw new Error('微博未接受当前登录态，请重新登录后再试');
+    }
+    let response: WeiboChatListResponse;
+    try {
+      response = JSON.parse(raw) as WeiboChatListResponse;
+    } catch (error) {
+      throw new Error('微博会话列表解析失败');
+    }
+    if (response.ok !== 1) {
+      const message: string = (response.msg ?? response.message ?? '').trim();
+      throw new Error(message.length > 0 ? message : `微博会话列表返回 ok=${response.ok}`);
+    }
+    let items: WeiboChatSessionJson[] = [];
+    if (Array.isArray(response.data)) {
+      items = response.data;
+    } else {
+      items = response.data?.list ?? response.data?.msgs ?? [];
+    }
+    const result: WeiboChatSession[] = [];
+    for (let index: number = 0; index < items.length; index++) {
+      const item: WeiboChatSessionJson = items[index];
+      const user: WeiboUserJson = item.user ?? item.group ?? item.chat_group ?? {};
+      const scheme: string = item.scheme ?? '';
+      // m.weibo.cn keeps group chats in `user` too; the scheme is the reliable
+      // discriminator: /message/chat?gid=... vs /message/chat?uid=...
+      const gidMatch: RegExpExecArray | null = /[?&]gid=(\d+)/.exec(scheme);
+      const uidMatch: RegExpExecArray | null = /[?&]uid=(\d+)/.exec(scheme);
+      const isGroup: boolean = gidMatch !== null || item.group !== undefined || item.chat_group !== undefined;
+      const peerId: string = gidMatch !== null
+        ? gidMatch[1]
+        : (uidMatch !== null
+          ? uidMatch[1]
+          : (user.id === undefined ? (item.id === undefined ? '' : `${item.id}`) : `${user.id}`));
+      const rawText: string = typeof item.text === 'string'
+        ? item.text
+        : (item.text?.text ?? '');
+      const rawTime: string = typeof item.created_at === 'number'
+        ? `${item.created_at}`
+        : (item.created_at ?? '');
+      const unread: number = typeof item.unread === 'number'
+        ? item.unread
+        : Number.parseInt(item.unread ?? '0', 10);
+      const id: string = item.id === undefined ? '' : `${item.id}`;
+      result.push({
+        id: id,
+        peerId: peerId,
+        name: user.screen_name ?? '',
+        avatar: user.profile_image_url ?? user.avatar_hd ?? user.avatar_large ?? '',
+        text: stripHtml(rawText),
+        time: formatWeiboTime(rawTime),
+        unread: Number.isNaN(unread) ? 0 : unread,
+        scheme: scheme,
+        isGroup: isGroup,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Chat history. Paths and request parameters follow View 1.7.0:
+   * GET m.weibo.cn/api/chat/list?uid=..&page=.. and
+   * GET m.weibo.cn/api/groupchat/list?gid=..&count=20.
+   * The View client walks data.msgs[] backwards, so we do the same to show
+   * oldest messages first.
+   */
+  async fetchChatMessages(peerId: string, isGroup: boolean, page: number): Promise<WeiboChatMessage[]> {
+    const peer: string = peerId.trim();
+    if (peer.length === 0) {
+      throw new Error('该会话没有可用的聊天对象 ID');
+    }
+    const cookie: string = this.requireAccountCookie();
+    const safePage: number = page < 1 ? 1 : page;
+    const url: string = isGroup
+      ? `https://m.weibo.cn/api/groupchat/list?gid=${encodeURIComponent(peer)}&count=20`
+      : `https://m.weibo.cn/api/chat/list?uid=${encodeURIComponent(peer)}&page=${safePage}`;
+    const raw: string = await WeiboHttpClient.get(url, cookie);
+    let response: WeiboChatMessagesResponse;
+    try {
+      response = JSON.parse(raw) as WeiboChatMessagesResponse;
+    } catch (error) {
+      throw new Error('聊天记录解析失败');
+    }
+    if (response.ok !== undefined && response.ok !== 1 && response.ok !== 0) {
+      const message: string = (response.msg ?? response.message ?? response.error ?? '').trim();
+      throw new Error(message.length > 0 ? message : `微博聊天接口返回 ok=${response.ok}`);
+    }
+    const source: WeiboChatMessageJson[] = response.data?.msgs ?? [];
+    const users: WeiboUserJson[] | Record<string, WeiboUserJson> | undefined = response.data?.users;
+    const currentUid: string = await this.resolveCurrentUid(cookie);
+    const result: WeiboChatMessage[] = [];
+    for (let index: number = source.length - 1; index >= 0; index--) {
+      const item: WeiboChatMessageJson = source[index];
+      const senderId: string = item.sender_id === undefined
+        ? (item.from === undefined ? '' : `${item.from}`)
+        : `${item.sender_id}`;
+      const rawText: string = typeof item.text === 'string'
+        ? item.text
+        : (item.text?.text ?? item.content ?? '');
+      const sender: WeiboUserJson = item.user ?? item.sender ?? this.userForId(users, senderId);
+      const isSelf: boolean = currentUid.length > 0 && senderId === currentUid;
+      const imageUrl: string = item.bmiddle_pic ?? item.thumbnail_pic ?? item.original_pic ?? '';
+      const id: string = item.id === undefined
+        ? (item.mid === undefined ? `${index}` : `${item.mid}`)
+        : `${item.id}`;
+      result.push({
+        id: id,
+        senderId: senderId,
+        senderName: isSelf ? '我' : (sender.screen_name ?? ''),
+        avatar: sender.profile_image_url ?? sender.avatar_hd ?? sender.avatar_large ?? '',
+        text: stripHtml(rawText),
+        time: formatWeiboTime(item.created_at === undefined ? '' : `${item.created_at}`),
+        isSelf: isSelf,
+        imageUrl: imageUrl,
+      });
+    }
+    return result;
+  }
+
+  private userForId(users: WeiboUserJson[] | Record<string, WeiboUserJson> | undefined,
+    id: string): WeiboUserJson {
+    if (users === undefined || id.length === 0) {
+      return {};
+    }
+    if (Array.isArray(users)) {
+      for (let index: number = 0; index < users.length; index++) {
+        const user: WeiboUserJson = users[index];
+        if (user.id !== undefined && `${user.id}` === id) {
+          return user;
+        }
+      }
+      return {};
+    }
+    return (users as Record<string, WeiboUserJson>)[id] ?? {};
+  }
+
+  /** Send a DM or group message. Group form fields mirror View 1.7.0 exactly. */
+  async sendChatMessage(peerId: string, isGroup: boolean, content: string): Promise<void> {
+    const peer: string = peerId.trim();
+    const text: string = content.trim();
+    if (peer.length === 0) {
+      throw new Error('该会话没有可用的聊天对象 ID');
+    }
+    if (text.length === 0) {
+      throw new Error('请输入消息内容');
+    }
+    const cookie: string = this.requireAccountCookie();
+    const form: rcp.Form = new rcp.Form();
+    if (isGroup) {
+      form.set('id', peer);
+      form.set('content', text);
+      form.set('media_type', '0');
+      form.set('is_encoded', '0');
+      form.set('annotations', encodeURIComponent('{"webchat":1}'));
+    } else {
+      form.set('uid', peer);
+      form.set('content', text);
+    }
+    const url: string = isGroup
+      ? 'https://api.weibo.com/webim/groupchat/send_message.json'
+      : 'https://m.weibo.cn/api/chat/send';
+    const raw: string = await WeiboHttpClient.postForm(url, cookie, form);
+    if (!isGroup) {
+      let response: WeiboChatMessagesResponse;
+      try {
+        response = JSON.parse(raw) as WeiboChatMessagesResponse;
+      } catch (error) {
+        throw new Error('发送结果解析失败');
+      }
+      if (response.ok !== 1) {
+        const message: string = (response.msg ?? response.message ?? response.error ?? '').trim();
+        throw new Error(message.length > 0 ? message : `发送失败 ok=${response.ok}`);
+      }
+    }
   }
 
   /**
@@ -569,8 +889,14 @@ export class WeiboService {
       throw new Error('微博返回了无法解析的关注动态');
     }
     if (response.ok !== 1) {
-      const message: string = response.msg?.trim() ?? '';
-      throw new Error(message.length > 0 ? message : '微博关注动态接口暂不可用，请稍后重试');
+      // Desktop ajax uses `message` (e.g. "请登录后使用"); mobile uses `msg`.
+      const message: string = (response.message ?? response.msg ?? '').trim();
+      const url: string = response.url ?? '';
+      if (response.ok === -100 || url.includes('login.php') || url.includes('passport')) {
+        this.tryRenewOnAuthFailure();
+        throw new Error(`微博要求登录（ok=${response.ok}${message.length > 0 ? '，' + message : ''}），请重新登录`);
+      }
+      throw new Error(message.length > 0 ? message : `微博关注动态接口返回 ok=${response.ok}`);
     }
     const source: WeiboPostJson[] = response.statuses ?? [];
     const items: WeiboPost[] = [];
@@ -611,11 +937,11 @@ export class WeiboService {
    * weiboAuthTick bump makes the UI retry transparently.
    */
   private tryRenewOnAuthFailure(): void {
-    try {
-      WeiboAlcRenewManager.getInstance().trigger();
-    } catch (error) {
-      // Renewal is best-effort; keep the original user-facing error.
-    }
+    // Intentionally a no-op on x86. An auth failure here used to trigger an
+    // immediate SSO replay, which re-collected a domain-merged cookie, bumped
+    // weiboAuthTick and reloaded the page -> "refresh forever" loop. Renewal
+    // is owned solely by Index's periodic maybeRenew(); failures now surface a
+    // stable inline error instead of spinning.
   }
 
   private parseResponse(raw: string): WeiboApiResponse {

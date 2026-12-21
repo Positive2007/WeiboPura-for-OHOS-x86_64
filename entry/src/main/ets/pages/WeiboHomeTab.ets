@@ -70,6 +70,8 @@ type TabAnimationDirection = 'left' | 'right';
 export struct WeiboHomeTab {
   @Prop mode: WeiboTimelineMode = WeiboTimelineMode.Recommend;
   @Prop showHeader: boolean = true;
+  /** Top fade exists for the Home tab's floating header; pages without one must disable it. */
+  @Prop topFade: boolean = true;
   @Prop @Watch('onEnter') animationTrigger: number = 0;
   @Prop @Watch('onExit') exitTrigger: number = 0;
   /** Reserved in the scroll content, so floating host chrome never shrinks the scroll viewport. */
@@ -636,8 +638,8 @@ export struct WeiboHomeTab {
       this.viewportHeight = newValue.height as number;
       this.syncCardColumns();
     })
-    .overlay(this.showHeader ? undefined : this.TopFadeOverlay())
-    .blendMode(this.showHeader ? BlendMode.SRC_OVER : BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
+    .overlay(this.showHeader || !this.topFade ? undefined : this.TopFadeOverlay())
+    .blendMode(BlendMode.SRC_OVER, BlendApplyType.OFFSCREEN)
     .translate({ x: this.pageTranslateX })
     .opacity(this.pageOpacity)
   }

@@ -16,7 +16,12 @@ export class WeiboVisitorSession {
 
   update(cookie: string): void {
     const cleanCookie: string = cookie.trim();
-    if (cleanCookie.includes('SUB=') && cleanCookie.includes('XSRF-TOKEN=')) {
+    // The anonymous visitor handshake (genvisitor2) issues only SUB/SUBP — it
+    // has no XSRF-TOKEN. Requiring one here discarded every valid visitor
+    // cookie, so public endpoints (recommend/search/profile/detail) fell back
+    // to no cookie and returned ok:-100 / "接口暂不可用". Accept any cookie
+    // carrying a visitor SUB; the account cookie live in WeiboAuthManager.
+    if (/(?:^|;\s*)SUB=/.test(cleanCookie)) {
       this.cookie = cleanCookie;
     }
   }

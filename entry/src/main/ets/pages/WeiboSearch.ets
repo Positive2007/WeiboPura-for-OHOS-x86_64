@@ -35,6 +35,14 @@ export struct WeiboSearch {
   @StorageLink('fontScale') fontScale: number = 1.0;
   @StorageLink('darkTick') @Watch('onDarkTick') darkTick: number = 0;
 
+  aboutToAppear(): void {
+    // Hot topics set the keyword and tick before the Search tab is first built.
+    // @Watch does not fire on initialisation, so kick off the search here.
+    if (this.keyword.trim().length > 0 && this.state === SearchLoadState.Idle) {
+      this.search();
+    }
+  }
+
   private onDarkTick(): void {
     this.isDark = isDarkMode();
   }

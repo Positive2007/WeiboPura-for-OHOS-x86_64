@@ -17,6 +17,11 @@ struct WeiboLogin {
   @State isDark: boolean = isDarkMode();
   @State checking: boolean = false;
   @State statusText: string = '请在下方页面登录微博';
+  // The login URL is loaded directly; onControllerAttached clears the stale
+  // WebView session and force-reloads, so passport shows a real login form
+  // instead of auto-SSO'ing with the residual cookie (which used to grab the
+  // OLD cookie on onPageEnd and leave the x86 desktop SUB broken).
+  @State webSrc: string = LOGIN_URL;
   @StorageLink('fontScale') fontScale: number = 1.0;
 
   async aboutToAppear(): Promise<void> {
@@ -27,6 +32,31 @@ struct WeiboLogin {
     const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     await WeiboAuthManager.getInstance().init(context);
     await WeiboAlcRenewManager.getInstance().init(context);
+  }
+
+  /** One-shot clear of both the WebView session jar and the app-saved login
+   *  state. The user can then perform a genuinely fresh login, which lets
+   *  weibo.com and m.weibo.cn each issue their own SUB (needed by the desktop
+   *  ajax endpoints). Mirrors the mobile client's "clear login state" action. */
+  private async clearLoginState(): Promise<void> {
+    try {
+      webview.WebCookieManager.clearAllCookiesSync(false);
+      this.controller.clearHistory();
+    } catch (error) {
+      // Cookie jar may not be initialised yet; still clear the app-side state.
+    }
+    const auth: WeiboAuthManager = WeiboAuthManager.getInstance();
+    await auth.setCookie('');
+    await auth.setDesktopCookie('');
+    await auth.setTargetUserId('');
+    AppStorage.setOrCreate<number>('weiboAuthTick', (AppStorage.get<number>('weiboAuthTick') ?? 0) + 1);
+    this.statusText = '已清除登录状态，请在下方重新登录';
+    this.getUIContext().getPromptAction().showToast({ message: '已清除登录状态' });
+    // Force a clean reload of the login page with no residual session.
+    try {
+      this.controller.loadUrl(LOGIN_URL);
+    } catch (error) {
+    }
   }
 
   private async captureLoginCookie(): Promise<void> {
@@ -40,15 +70,24 @@ struct WeiboLogin {
         this.statusText = '尚未检测到登录态，请完成登录后重试';
         return;
       }
-      // Collect cookies from every Weibo domain so the long-lived ALF/ALC
-      // tickets (which live on .weibo.com / login.sina.com.cn) are kept too.
-      const renewManager: WeiboAlcRenewManager = WeiboAlcRenewManager.getInstance();
-      const allCookies: string = renewManager.collectFromWebview();
-      const saved: string = allCookies.includes('SUB=') ? allCookies : mobileCookie;
+      // CRITICAL (x86 port): keep the single clean m.weibo.cn cookie exactly as
+      // the upstream mobile client does. Merging every domain here lets the
+      // passport/sina temporary SUB overwrite the real login SUB, which made
+      // every weibo.com/ajax/* call return ok=-100. The upstream client uses
+      // this one cookie on BOTH mobile and desktop endpoints successfully.
+      const saved: string = mobileCookie;
       await WeiboAuthManager.getInstance().setCookie(saved);
+
+      // Desktop endpoints reuse the same primary cookie (see getDesktopCookie).
+      // Clear any stale separated cookie so it can never shadow the good one.
+      await WeiboAuthManager.getInstance().setDesktopCookie('');
+
       AppStorage.setOrCreate<number>('weiboAuthTick', (AppStorage.get<number>('weiboAuthTick') ?? 0) + 1);
-      // Replay SSO once right after login to mint a fresh SUB from ALC/ALF.
-      renewManager.trigger();
+      // Do NOT replay SSO immediately after login: the fresh SUB was just
+      // minted by the visible login, and the SSO replay would re-collect a
+      // domain-merged cookie that overwrites it with a stale ticket. Renewal is
+      // handled by Index's periodic maybeRenew() (12-day cycle) instead.
+      const renewManager: WeiboAlcRenewManager = WeiboAlcRenewManager.getInstance();
       this.statusText = renewManager.hasAlcTicket(saved)
         ? '登录态已保存（含长期凭证，可自动续期）'
         : '登录态已保存';
@@ -85,6 +124,14 @@ struct WeiboLogin {
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
+        Button('清除登录状态')
+          .height(36)
+          .fontSize(fs(12, this.fontScale))
+          .fontColor(Theme.textSecondary(this.isDark))
+          .backgroundColor(Color.Transparent)
+          .border({ width: 0.5, color: Theme.manualGlassBorder() })
+          .borderRadius(Radius.full)
+          .onClick(() => { this.clearLoginState(); })
         Button($r('app.string.weibo_login_done'))
           .height(36)
           .fontSize(fs(13, this.fontScale))
@@ -98,16 +145,27 @@ struct WeiboLogin {
       }
       .width('100%')
       .padding({ left: Spacing.lg, right: Spacing.lg, top: 44 })
-      Web({ src: LOGIN_URL, controller: this.controller, incognitoMode: false })
+      Web({ src: this.webSrc, controller: this.controller, incognitoMode: false })
         .layoutWeight(1)
         .width('100%')
         .javaScriptAccess(true)
         .domStorageAccess(true)
         .onControllerAttached(() => {
-          // Standard desktop UA so passport.weibo.com issues the long-lived
-          // ALF/ALC tickets on .weibo.com (a spoofed UA may withhold them).
+          // Use the SAME mobile UA as the upstream client. With the desktop UA
+          // passport keeps the session on weibo.com and never cross-domain
+          // sets the m.weibo.cn SUB, so onPageEnd could not detect login and
+          // the user had to tap "done" manually (x86 bug). Mobile UA restores
+          // the automatic login-completion flow.
           this.controller.setCustomUserAgent(
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
+            'Mozilla/5.0 (Linux; HarmonyOS) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 WeiboPura/1.0');
+          // Clear the residual WebView session and force a fresh load, so
+          // passport shows a real login form instead of auto-SSO'ing with the
+          // stale cookie captured on a previous (broken) login.
+          try {
+            webview.WebCookieManager.clearAllCookiesSync(false);
+            this.controller.loadUrl(LOGIN_URL);
+          } catch (error) {
+          }
         })
         .onPageEnd(() => { this.captureLoginCookie(); })
     }

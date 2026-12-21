@@ -88,6 +88,32 @@ export interface WeiboSuggestion {
   isHot: boolean;
 }
 
+/** A conversation from m.weibo.cn/message/msglist: DM, group chat or system notice. */
+export interface WeiboChatSession {
+  id: string;
+  /** Peer uid for a DM or gid for a group chat, used by chat/list and groupchat/list. */
+  peerId: string;
+  name: string;
+  avatar: string;
+  text: string;
+  time: string;
+  unread: number;
+  scheme: string;
+  isGroup: boolean;
+}
+
+/** One bubble inside a single or group conversation. */
+export interface WeiboChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  avatar: string;
+  text: string;
+  time: string;
+  isSelf: boolean;
+  imageUrl: string;
+}
+
 /** One notification item from the desktop message center (@me / comment / like). */
 export interface WeiboNotification {
   id: string;

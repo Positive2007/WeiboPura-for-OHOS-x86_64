@@ -132,6 +132,42 @@ export class WeiboAlcRenewManager {
     return merged;
   }
 
+  /**
+   * Collect ONLY the desktop-domain (.weibo.com) cookies. fetchCookieSync on
+   * weibo.com returns just that domain's SUB, which is the one required by
+   * weibo.com/ajax/* endpoints. Never merged with the mobile domain here.
+   */
+  collectDesktopCookie(): string {
+    let merged: string = '';
+    for (const domain of WEB_COOKIE_DOMAINS) {
+      try {
+        const cookie: string = webview.WebCookieManager.fetchCookieSync(domain, false);
+        if (cookie.length > 0) {
+          merged = WeiboAlcRenewManager.mergeInto(merged, cookie);
+        }
+      } catch (error) {
+        // A domain without cookies simply contributes nothing.
+      }
+    }
+    return merged;
+  }
+
+  /** Collect ONLY the mobile-domain (.weibo.cn) cookies for m.weibo.cn APIs. */
+  collectMobileCookie(): string {
+    let merged: string = '';
+    for (const domain of MOBILE_COOKIE_DOMAINS) {
+      try {
+        const cookie: string = webview.WebCookieManager.fetchCookieSync(domain, false);
+        if (cookie.length > 0) {
+          merged = WeiboAlcRenewManager.mergeInto(merged, cookie);
+        }
+      } catch (error) {
+        // A domain without cookies simply contributes nothing.
+      }
+    }
+    return merged;
+  }
+
   /** Push a saved cookie string back into the WebView jar before replaying SSO. */
   injectToWebview(cookie: string): void {
     if (cookie.length === 0) {
@@ -149,6 +185,12 @@ export class WeiboAlcRenewManager {
 
   hasAlcTicket(cookie: string): boolean {
     return /(?:^|;\s*)ALC=/.test(cookie) || /(?:^|;\s*)ALF=/.test(cookie);
+  }
+
+  /** Extract the SUB value only, so renewal can detect a genuinely fresh ticket. */
+  static subValue(cookie: string): string {
+    const match: RegExpMatchArray | null = cookie.match(/(?:^|;\s*)SUB=([^;]+)/);
+    return match === null ? '' : match[1].trim();
   }
 
   private async readAt(key: string): Promise<number> {
@@ -263,9 +305,40 @@ export class WeiboAlcRenewManager {
     if (collected.length === 0 || !collected.includes('SUB=')) {
       return false;
     }
-    const saved: string = WeiboAuthManager.getInstance().getCookie();
-    const merged: string = WeiboAlcRenewManager.mergeInto(saved, collected);
-    await WeiboAuthManager.getInstance().setCookie(merged);
+    const auth: WeiboAuthManager = WeiboAuthManager.getInstance();
+
+    // Keep the primary cookie clean. The upstream client uses ONE m.weibo.cn
+    // cookie on both mobile and desktop endpoints; merging multiple domains
+    // here lets a passport/sina temporary SUB overwrite the real login SUB and
+    // breaks every weibo.com/ajax/* call (ok=-100). Only refresh when the
+    // WebView actually produced a single m.weibo.cn cookie with a SUB.
+    const freshMobile: string = this.collectMobileCookie();
+    if (freshMobile.length > 0 && freshMobile.includes('SUB=')) {
+      await auth.setCookie(freshMobile);
+    }
+
+    // Collect the desktop-domain SUB separately. Merging all domains by name
+    // lets m.weibo.cn's SUB overwrite weibo.com's SUB, which is exactly the
+    // bug that made every weibo.com/ajax/* call return ok=-100.
+    const freshDesktop: string = this.collectDesktopCookie();
+    const freshDesktopSub: string = WeiboAlcRenewManager.subValue(freshDesktop);
+    if (freshDesktopSub.length === 0) {
+      return false;
+    }
+    const oldDesktopSub: string = WeiboAlcRenewManager.subValue(auth.getDesktopCookie());
+
+    // Critical: the SSO replay often cannot mint a fresh SUB when the account
+    // is rejected at the desktop domain (ok=-100). In that case the hidden
+    // WebView simply re-collects the SAME injected stale SUB. Bumping
+    // weiboAuthTick then reloads the failing page, which calls
+    // tryRenewOnAuthFailure again -> an endless refresh loop (user saw the
+    // page "spinning forever"). Only treat renewal as success when the DESKTOP
+    // SUB value actually changed. Otherwise do NOT bump the tick, so the UI
+    // keeps the clear inline error instead of looping.
+    if (freshDesktopSub === oldDesktopSub) {
+      return false;
+    }
+    await auth.setDesktopCookie(freshDesktop);
     await this.setLastAlcRenewAt(Date.now());
     AppStorage.setOrCreate<number>('weiboAuthTick', (AppStorage.get<number>('weiboAuthTick') ?? 0) + 1);
     return true;
