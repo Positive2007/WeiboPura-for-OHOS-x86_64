@@ -64,6 +64,7 @@ struct Index {
   @State homeMode: WeiboTimelineMode = WeiboTimelineMode.Recommend;
   /** Phone client's Messages tab: 0 = chronological following feed, 1 = message entries. */
   @State messagesSection: number = 0;
+  @State messagesDynamicRefreshTick: number = 0;
   @StorageLink('weiboChatOpen') chatOpenGlobal: boolean = false;
   /** Search entry provenance: hot-topic jumps keep the query, normal tab taps reset it. */
   @State searchFromHot: boolean = false;
@@ -100,6 +101,7 @@ struct Index {
   /** Changes the keyed home subtree so ArkUI destroys and recreates both feeds. */
   @State homeFeedRebuildVersion: number = 0;
   private lastHomeTabTapAt: number = 0;
+  private lastMessagesDynamicTapAt: number = 0;
   private discoverScroller: Scroller = new Scroller();
   private searchScroller: Scroller = new Scroller();
   private messagesScroller: Scroller = new Scroller();
@@ -445,6 +447,23 @@ struct Index {
     this.lastHomeTabTapAt = now;
   }
 
+  /** Double tapping the Messages "动态" title refreshes its retained following feed. */
+  private onMessagesSectionTap(section: number): void {
+    this.messagesSection = section;
+    if (section !== 0) {
+      this.lastMessagesDynamicTapAt = 0;
+      return;
+    }
+    const now: number = Date.now();
+    if (now - this.lastMessagesDynamicTapAt <= HOME_TAB_DOUBLE_TAP_WINDOW_MS) {
+      this.lastMessagesDynamicTapAt = 0;
+      this.messagesDynamicRefreshTick += 1;
+      this.getUIContext().getPromptAction().showToast({ message: '正在刷新动态' });
+      return;
+    }
+    this.lastMessagesDynamicTapAt = now;
+  }
+
   private configureHdsTabs(): void {
     // x86 移植：标准 Tabs 无 HdsTabsModifier，材质配置移除。
   }
@@ -719,6 +738,29 @@ struct Index {
     Stack({ alignContent: Alignment.TopStart }) {
       this.HomeFeedContent()
       this.HomeHeaderOverlay()
+      // The native title slot is hidden to remove the empty band above every
+      // tab. Keep the search shortcut by floating it in the content layer.
+      Row() {
+        Blank()
+        Button() {
+          SymbolGlyph($r('sys.symbol.magnifyingglass'))
+            .fontColor([$r('sys.color.icon_primary')])
+            .fontSize(fs(20, this.fontScale))
+        }
+        .width(44)
+        .height(44)
+        .backgroundColor(Theme.segGlass(this.isDark, false))
+        .border({ width: 0.5, color: Theme.manualGlassBorder() })
+        .backgroundBlurStyle(BlurStyle.Thin, { scale: 0.85 })
+        .shadow(Theme.segGlassShadow(this.isDark, false))
+        .borderRadius(Radius.full)
+        .accessibilityText($r('app.string.weibo_tab_search'))
+        .onClick(() => { this.switchTab(WeiboTab.Search); })
+        .margin({ right: Spacing.lg, top: 10 })
+      }
+      .width('100%')
+      .height(64)
+      .hitTestBehavior(HitTestMode.Transparent)
     }
     .width('100%')
     .height('100%')
@@ -743,7 +785,7 @@ struct Index {
           }
         }
         .padding({ left: 18, right: 18, top: 6, bottom: 6 })
-        .onClick((): void => { this.messagesSection = 0; })
+        .onClick((): void => { this.onMessagesSectionTap(0); })
         Column({ space: 6 }) {
           Text('消息')
             .fontSize(fs(17, this.fontScale))
@@ -758,7 +800,7 @@ struct Index {
           }
         }
         .padding({ left: 18, right: 18, top: 6, bottom: 6 })
-        .onClick((): void => { this.messagesSection = 1; })
+        .onClick((): void => { this.onMessagesSectionTap(1); })
       }
       .width('100%')
       .height(48)
@@ -773,6 +815,8 @@ struct Index {
           topFade: false,
           topInset: 8,
           bottomInset: 128,
+          enablePullRefresh: true,
+          refreshRequest: this.messagesDynamicRefreshTick,
           onOpenPost: (post: WeiboPost): void => this.openPostDetail(post),
           onOpenUserProfile: (userId: string, userName: string): void => this.openUserProfile(userId, userName)
         })
@@ -1213,7 +1257,10 @@ struct Index {
     .mode(this.mainNavigationMode)
     .navBarWidth(480)
     .minContentWidth(360)
-    .hideTitleBar(false)
+    // Hide the empty Mini title slot: with the feed switch moved into the
+    // content layer, the slot held only a search icon yet reserved ~56vp,
+    // stacking with each page's content inset and leaving a blank band on top.
+    .hideTitleBar(true)
     .hideBackButton(true)
     .width('100%')
     .height('100%')

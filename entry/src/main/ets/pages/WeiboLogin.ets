@@ -16,6 +16,12 @@ struct WeiboLogin {
   private controller: webview.WebviewController = new webview.WebviewController();
   @State isDark: boolean = isDarkMode();
   @State checking: boolean = false;
+  // Poll for the login cookie instead of relying solely on onPageEnd. With the
+  // desktop UA, passport sets the cross-domain m.weibo.cn SUB asynchronously
+  // AFTER the visible login finishes; if no navigation follows, onPageEnd never
+  // fires again and detection stalls for tens of seconds. A short silent poll
+  // catches the SUB as soon as it appears (~1-2s) with no manual "done" tap.
+  private pollTimer: number = -1;
   @State statusText: string = '请在下方页面登录微博';
   // The login URL is loaded directly; onControllerAttached clears the stale
   // WebView session and force-reloads, so passport shows a real login form
@@ -32,6 +38,20 @@ struct WeiboLogin {
     const context: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext;
     await WeiboAuthManager.getInstance().init(context);
     await WeiboAlcRenewManager.getInstance().init(context);
+    // Keep polling while this page is visible so login completion is detected
+    // promptly even when passport does not navigate after setting the cookie.
+    if (this.pollTimer < 0) {
+      this.pollTimer = setInterval(() => {
+        this.captureLoginCookie(true);
+      }, 1500);
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.pollTimer >= 0) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = -1;
+    }
   }
 
   /** One-shot clear of both the WebView session jar and the app-saved login
@@ -59,7 +79,7 @@ struct WeiboLogin {
     }
   }
 
-  private async captureLoginCookie(): Promise<void> {
+  private async captureLoginCookie(silent: boolean = false): Promise<void> {
     if (this.checking) {
       return;
     }
@@ -67,7 +87,11 @@ struct WeiboLogin {
     try {
       const mobileCookie: string = await webview.WebCookieManager.fetchCookie(COOKIE_URL, false);
       if (!mobileCookie.includes('SUB=')) {
-        this.statusText = '尚未检测到登录态，请完成登录后重试';
+        // In silent poll mode stay completely quiet: only surface the hint on
+        // an explicit "done" tap, otherwise the status text would keep changing.
+        if (!silent) {
+          this.statusText = '尚未检测到登录态，请完成登录后重试';
+        }
         return;
       }
       // CRITICAL (x86 port): keep the single clean m.weibo.cn cookie exactly as
@@ -91,10 +115,17 @@ struct WeiboLogin {
       this.statusText = renewManager.hasAlcTicket(saved)
         ? '登录态已保存（含长期凭证，可自动续期）'
         : '登录态已保存';
+      // Stop the poll before leaving so no extra tick can fire a second back().
+      if (this.pollTimer >= 0) {
+        clearInterval(this.pollTimer);
+        this.pollTimer = -1;
+      }
       this.getUIContext().getPromptAction().showToast({ message: '微博登录成功' });
       this.getUIContext().getRouter().back();
     } catch (error) {
-      this.statusText = '读取登录态失败，请稍后重试';
+      if (!silent) {
+        this.statusText = '读取登录态失败，请稍后重试';
+      }
     } finally {
       this.checking = false;
     }
@@ -145,26 +176,21 @@ struct WeiboLogin {
       }
       .width('100%')
       .padding({ left: Spacing.lg, right: Spacing.lg, top: 44 })
-      // x86 ArkWeb lays weibo's passport page out with a fixed desktop canvas.
-      // On a full-screen 1643vp window the QR <img> lands at x~1937 (off-screen)
-      // and the captcha controls shift out of reach. Constraining the WebView
-      // to a narrow width restores the same two-column layout that worked at
-      // v0.10's small window, so QR code and captcha render correctly.
-      Stack() {
-        Web({ src: this.webSrc, controller: this.controller, incognitoMode: false })
-          .layoutWeight(1)
-          .width('100%')
-          .constraintSize({ maxWidth: 680 })
-          .javaScriptAccess(true)
-          .domStorageAccess(true)
-          .onControllerAttached(() => {
-          // Use the SAME mobile UA as the upstream client. With the desktop UA
-          // passport keeps the session on weibo.com and never cross-domain
-          // sets the m.weibo.cn SUB, so onPageEnd could not detect login and
-          // the user had to tap "done" manually (x86 bug). Mobile UA restores
-          // the automatic login-completion flow.
+      Web({ src: this.webSrc, controller: this.controller, incognitoMode: false })
+        .layoutWeight(1)
+        .width('100%')
+        .javaScriptAccess(true)
+        .domStorageAccess(true)
+        .onControllerAttached(() => {
+          // v0.21 experiment: restore the v0.10 desktop UA. v0.11 switched this
+          // to a mobile UA to fix auto-login (passport then cross-domain sets
+          // the m.weibo.cn SUB), but that made passport render the phone-narrow
+          // layout: first-page QR disappeared and the click captcha became
+          // untappable. Desktop UA restores the full two-column layout (QR on
+          // the left, form on the right). Auto-login may regress to requiring
+          // the manual "done" tap - that is acceptable if QR + captcha work.
           this.controller.setCustomUserAgent(
-            'Mozilla/5.0 (Linux; HarmonyOS) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36 WeiboPura/1.0');
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36');
           // Clear the residual WebView session and force a fresh load, so
           // passport shows a real login form instead of auto-SSO'ing with the
           // stale cookie captured on a previous (broken) login.
@@ -174,11 +200,7 @@ struct WeiboLogin {
           } catch (error) {
           }
         })
-          .onPageEnd(() => { this.captureLoginCookie(); })
-      }
-      .width('100%')
-      .layoutWeight(1)
-      .alignContent(Alignment.Center)
+        .onPageEnd(() => { this.captureLoginCookie(); })
     }
     .width('100%')
     .height('100%')

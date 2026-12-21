@@ -77,6 +77,10 @@ export struct WeiboHomeTab {
   /** Reserved in the scroll content, so floating host chrome never shrinks the scroll viewport. */
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 116;
+  /** Messages-page dynamic feed owns its own pull-to-refresh; home feeds keep the original scroll. */
+  @Prop enablePullRefresh: boolean = false;
+  /** Parent increments this only for the Messages dynamic feed (double tap on the section title). */
+  @Prop @Watch('onRefreshRequest') refreshRequest: number = 0;
   onOpenPost: (post: WeiboPost) => void = () => {};
   onOpenUserProfile: (userId: string, userName: string) => void = () => {};
   @State isDark: boolean = isDarkMode();
@@ -84,6 +88,7 @@ export struct WeiboHomeTab {
   @State profile: WeiboUser | null = null;
   @State @Watch('onPostsChange') posts: WeiboPost[] = [];
   @State timelineState: TimelineState = TimelineState.Idle;
+  @State timelineRefreshing: boolean = false;
   @State errorMessage: string = '';
   @State currentPage: number = 1;
   /** Desktop friends feed uses this opaque cursor rather than numbered pages. */
@@ -236,6 +241,31 @@ export struct WeiboHomeTab {
     // A refreshed account session can change the server's personalized feed.
     // Keep current cards visible until its first fresh page replaces them.
     this.loadFirstPage(true);
+  }
+
+  /** Double tapping the Messages "动态" title increments the parent tick. */
+  private onRefreshRequest(): void {
+    if (this.refreshRequest <= 0 || this.mode !== WeiboTimelineMode.Following) {
+      return;
+    }
+    this.refreshTimeline();
+  }
+
+  /** Shared refresh path for pull-to-refresh and the double-tap shortcut. */
+  private async refreshTimeline(): Promise<void> {
+    if (this.timelineRefreshing) {
+      return;
+    }
+    this.timelineRefreshing = true;
+    try {
+      await this.loadFirstPage(true);
+      try {
+        this.timelineScroller.scrollTo({ xOffset: 0, yOffset: 0 });
+      } catch (error) {
+      }
+    } finally {
+      this.timelineRefreshing = false;
+    }
   }
 
   /**
@@ -578,7 +608,7 @@ export struct WeiboHomeTab {
 
   /** PaperTalk-style page scroll: Scroll owns the viewport; WaterFlow is a direct content block. */
   @Builder
-  TimelineScroller() {
+  TimelineScroll() {
     Scroll(this.timelineScroller) {
       Column() {
         if (this.timelineState === TimelineState.Success && this.waterfallColumns() > 1) {
@@ -600,6 +630,25 @@ export struct WeiboHomeTab {
         this.loadMore();
       }
     })
+  }
+
+  /** Only the Messages dynamic feed opts into pull-to-refresh; home feeds stay byte-for-byte unchanged. */
+  @Builder
+  TimelineScroller() {
+    if (this.enablePullRefresh) {
+      Refresh({ refreshing: this.timelineRefreshing, offset: 48, friction: 62 }) {
+        this.TimelineScroll()
+      }
+      .width('100%')
+      .height('100%')
+      .layoutWeight(1)
+      .onRefreshing(() => {
+        this.timelineRefreshing = false;
+        this.refreshTimeline();
+      })
+    } else {
+      this.TimelineScroll()
+    }
   }
 
   /** Same alpha-mask used by TiebaPura's HomeTab: content fades when it enters the floating title area. */
