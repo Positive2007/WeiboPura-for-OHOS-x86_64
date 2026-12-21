@@ -6,7 +6,7 @@
 
 - 系统要求：开鸿 OS / OpenHarmony **x86_64**，API 23 及以上
 - 设备形态：PC / 2in1（也兼容平板、手机）
-- 当前版本：**v0.17**（`1.0.3`）
+- 当前版本：**v0.18**（`1.0.3`）
 - 许可证：[GPL-3.0](LICENSE)
 
 > 本项目为个人技术验证，与微博及其关联方无任何关系。微博商标、内容、接口与服务规则均归其权利人所有。请遵守微博服务条款与当地法律使用。
@@ -43,7 +43,7 @@
 从 [Releases](https://github.com/Positive2007/WeiboPura-for-OHOS-x86_64/releases) 下载最新的签名 HAP（也可在源码树的 `releases/` 目录找到），传到 x86 开鸿设备后安装：
 
 ```bash
-hdc install -r WeiboPura-x86_64-v0.17-chatui-signed.hap
+hdc install -r WeiboPura-x86_64-v0.18-loginfix-signed.hap
 ```
 
 也可以用 DevEco Studio 的「Run」安装到设备。若设备上装过不同签名的同包名应用，先卸载再装。
@@ -95,6 +95,7 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 
 ## 已知限制
 
+- 登录页的 WebView 被限制在 680vp 宽度居中显示：x86 ArkWeb 在超宽窗口下会把微博 passport 页的二维码和图形验证码控件排到可视区外导致无法扫码 / 点击，限宽后按窄屏两栏布局渲染，二维码与验证码恢复正常。
 - 微博移动端 / 桌面接口不是稳定的公开 API，返回字段、风控策略与可用性都可能变化；加载失败时请稍后重试，本项目不会尝试绕过限制。
 - **消息 / 关注需要有效登录态**：这两个功能走微博接口，需要完整的登录 Cookie。若只在 `m.weibo.cn` 登录或粘贴的 Cookie 缺字段，接口会拒绝访问，请到「我的」重新登录。
 - **为什么手机官方 App 能用、这里可能不行**：官方 App 走 OAuth（`api.weibo.com/2/*` + 内置 App Key），本项目走 H5 / 桌面接口 + Cookie，两者是两套风控；开鸿 x86 的网络层实现与手机 HarmonyOS 也有差异。

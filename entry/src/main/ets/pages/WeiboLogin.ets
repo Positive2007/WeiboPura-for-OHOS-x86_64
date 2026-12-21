@@ -145,12 +145,19 @@ struct WeiboLogin {
       }
       .width('100%')
       .padding({ left: Spacing.lg, right: Spacing.lg, top: 44 })
-      Web({ src: this.webSrc, controller: this.controller, incognitoMode: false })
-        .layoutWeight(1)
-        .width('100%')
-        .javaScriptAccess(true)
-        .domStorageAccess(true)
-        .onControllerAttached(() => {
+      // x86 ArkWeb lays weibo's passport page out with a fixed desktop canvas.
+      // On a full-screen 1643vp window the QR <img> lands at x~1937 (off-screen)
+      // and the captcha controls shift out of reach. Constraining the WebView
+      // to a narrow width restores the same two-column layout that worked at
+      // v0.10's small window, so QR code and captcha render correctly.
+      Stack() {
+        Web({ src: this.webSrc, controller: this.controller, incognitoMode: false })
+          .layoutWeight(1)
+          .width('100%')
+          .constraintSize({ maxWidth: 680 })
+          .javaScriptAccess(true)
+          .domStorageAccess(true)
+          .onControllerAttached(() => {
           // Use the SAME mobile UA as the upstream client. With the desktop UA
           // passport keeps the session on weibo.com and never cross-domain
           // sets the m.weibo.cn SUB, so onPageEnd could not detect login and
@@ -167,7 +174,11 @@ struct WeiboLogin {
           } catch (error) {
           }
         })
-        .onPageEnd(() => { this.captureLoginCookie(); })
+          .onPageEnd(() => { this.captureLoginCookie(); })
+      }
+      .width('100%')
+      .layoutWeight(1)
+      .alignContent(Alignment.Center)
     }
     .width('100%')
     .height('100%')
